@@ -8,11 +8,24 @@
 </head>
 <body>
   <div id="app">
+    <!-- Floating Reactions Layer -->
+    <div id="reactions-layer" class="reactions-layer"></div>
+
     <!-- LOBBY SCREEN -->
     <section id="lobby-screen" class="screen active">
       <div class="card">
-        <h1 class="title">WordGrid</h1>
+        <div class="header-top">
+          <h1 class="title">WordGrid</h1>
+          <button id="sound-toggle-lobby" class="icon-btn" title="Toggle Sound">🔊</button>
+        </div>
         <p class="subtitle">Multiplayer customizable word builder</p>
+
+        <!-- Personal Stats Pill -->
+        <div id="stats-bar" class="stats-bar">
+          <span>🏆 Wins: <strong id="stat-wins">0</strong></span>
+          <span>⭐ Best: <strong id="stat-best">0</strong></span>
+          <span>📏 Longest: <strong id="stat-longest">-</strong></span>
+        </div>
 
         <div class="form-group">
           <label for="player-name">Your Name</label>
@@ -24,14 +37,39 @@
         <div class="grid-size-row">
           <div class="form-group">
             <label for="grid-rows">Rows (X)</label>
-            <input type="number" id="grid-rows" min="3" max="12" value="6" />
+            <input type="number" id="grid-rows" min="4" max="12" value="6" />
           </div>
           <div class="form-group">
             <label for="grid-cols">Cols (Y)</label>
-            <input type="number" id="grid-cols" min="3" max="12" value="6" />
+            <input type="number" id="grid-cols" min="4" max="12" value="6" />
           </div>
         </div>
+
+        <div class="grid-size-row">
+          <div class="form-group">
+            <label for="game-mode">Mode</label>
+            <select id="game-mode">
+              <option value="classic">Classic Turns</option>
+              <option value="speed">Speed Round (2 min)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="turn-timer">Turn Timer</label>
+            <select id="turn-timer">
+              <option value="0">Off</option>
+              <option value="15">15 sec</option>
+              <option value="30" selected>30 sec</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="room-theme">Bonus Theme (2× pts for theme words)</label>
+          <input type="text" id="room-theme" placeholder="Optional: e.g. Animals, Food, Movies" maxlength="24" />
+        </div>
+
         <button id="create-room-btn" class="btn primary">Create New Room</button>
+        <button id="daily-challenge-btn" class="btn accent" style="margin-top: 8px;">📅 Play Solo Daily Challenge</button>
 
         <div class="divider"><span>OR JOIN A ROOM</span></div>
 
@@ -51,10 +89,18 @@
           Room: <strong id="display-room-code">----</strong>
           <button id="copy-code-btn" class="icon-btn" title="Copy code">📋</button>
         </div>
-        <button id="leave-room-btn" class="btn small danger">Leave</button>
+        <div class="header-actions">
+          <button id="sound-toggle-game" class="icon-btn" title="Toggle Sound">🔊</button>
+          <button id="leave-room-btn" class="btn small danger">Leave</button>
+        </div>
       </header>
 
-      <div id="turn-banner" class="turn-banner">Waiting for players...</div>
+      <div id="theme-badge" class="theme-badge hidden"></div>
+
+      <div class="banner-row">
+        <div id="turn-banner" class="turn-banner">Waiting for players...</div>
+        <div id="timer-badge" class="timer-badge hidden">30s</div>
+      </div>
 
       <!-- Scoreboard -->
       <div id="scoreboard" class="scoreboard"></div>
@@ -62,25 +108,67 @@
       <!-- Toast / Last Move Info -->
       <div id="status-bar" class="status-bar">Tap any empty tile to place a letter.</div>
 
+      <!-- Power-Ups & Reactions -->
+      <div class="tools-row">
+        <div id="powerups-bar" class="powerups-bar">
+          <button id="powerup-block-btn" class="tool-btn" title="Block an empty tile">🔒 Block (<span id="block-count">1</span>)</button>
+          <button id="powerup-swap-btn" class="tool-btn" title="Swap any filled letter">🔄 Swap (<span id="swap-count">1</span>)</button>
+        </div>
+        <div id="emoji-bar" class="emoji-bar">
+          <button class="emoji-btn" data-emoji="😂">😂</button>
+          <button class="emoji-btn" data-emoji="🔥">🔥</button>
+          <button class="emoji-btn" data-emoji="😱">😱</button>
+          <button class="emoji-btn" data-emoji="👏">👏</button>
+        </div>
+      </div>
+
       <!-- Dynamic X * Y Grid -->
       <div class="board-wrapper">
         <div id="game-board" class="game-board"></div>
       </div>
 
-      <!-- Input Bar for Placing a Letter -->
+      <!-- Legend -->
+      <div class="legend">
+        <span class="leg-item"><i class="dot b-2w"></i>2×W</span>
+        <span class="leg-item"><i class="dot b-3l"></i>3×L</span>
+        <span class="leg-item"><i class="dot b-mys"></i>? Mystery</span>
+        <span class="leg-item"><i class="dot b-blk"></i>🔒 Blocked</span>
+      </div>
+
+      <!-- Input Bar for Placing / Swapping a Letter -->
       <div id="letter-bar" class="letter-bar hidden">
-        <span>Cell <strong id="selected-cell-label"></strong>:</span>
+        <span id="letter-bar-label">Cell <strong id="selected-cell-label"></strong>:</span>
         <input type="text" id="letter-input" maxlength="1" placeholder="A" autocomplete="off" />
         <button id="confirm-letter-btn" class="btn primary small">Place</button>
         <button id="cancel-letter-btn" class="btn secondary small">Cancel</button>
       </div>
 
+      <!-- Word History Log -->
+      <div class="history-card">
+        <div class="history-title">Word History <span class="muted">(tap a word for meaning)</span></div>
+        <div id="word-history" class="word-history">
+          <div class="muted">No words formed yet.</div>
+        </div>
+      </div>
+
       <!-- Game Over Banner -->
       <div id="game-over-panel" class="card hidden" style="margin-top: 12px; text-align: center;">
         <h2 id="winner-text">Game Over!</h2>
+        <div id="awards-list" class="awards-list"></div>
         <button id="restart-btn" class="btn primary" style="margin-top: 10px;">Play Again</button>
       </div>
     </section>
+
+    <!-- Word Definition Modal -->
+    <div id="def-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="def-word">WORD</h3>
+          <button id="close-def-btn" class="icon-btn">✖</button>
+        </div>
+        <p id="def-body" class="def-body">Loading definition...</p>
+      </div>
+    </div>
   </div>
 
   <!-- Firebase & App Logic -->
