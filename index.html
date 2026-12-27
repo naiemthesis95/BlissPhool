@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>WordGrid Multiplayer</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- LOBBY SCREEN -->
+    <section id="lobby-screen" class="screen active">
+      <div class="card">
+        <h1 class="title">WordGrid</h1>
+        <p class="subtitle">Multiplayer customizable word builder</p>
+
+        <div class="form-group">
+          <label for="player-name">Your Name</label>
+          <input type="text" id="player-name" placeholder="Enter your name" maxlength="16" />
+        </div>
+
+        <div class="divider"><span>CREATE A ROOM</span></div>
+
+        <div class="grid-size-row">
+          <div class="form-group">
+            <label for="grid-rows">Rows (X)</label>
+            <input type="number" id="grid-rows" min="3" max="12" value="6" />
+          </div>
+          <div class="form-group">
+            <label for="grid-cols">Cols (Y)</label>
+            <input type="number" id="grid-cols" min="3" max="12" value="6" />
+          </div>
+        </div>
+        <button id="create-room-btn" class="btn primary">Create New Room</button>
+
+        <div class="divider"><span>OR JOIN A ROOM</span></div>
+
+        <div class="join-row">
+          <input type="text" id="room-code-input" placeholder="ROOM CODE" maxlength="6" />
+          <button id="join-room-btn" class="btn secondary">Join</button>
+        </div>
+
+        <p id="lobby-error" class="error-text"></p>
+      </div>
+    </section>
+
+    <!-- GAME SCREEN -->
+    <section id="game-screen" class="screen">
+      <header class="game-header">
+        <div class="room-badge">
+          Room: <strong id="display-room-code">----</strong>
+          <button id="copy-code-btn" class="icon-btn" title="Copy code">📋</button>
+        </div>
+        <button id="leave-room-btn" class="btn small danger">Leave</button>
+      </header>
+
+      <div id="turn-banner" class="turn-banner">Waiting for players...</div>
+
+      <!-- Scoreboard -->
+      <div id="scoreboard" class="scoreboard"></div>
+
+      <!-- Toast / Last Move Info -->
+      <div id="status-bar" class="status-bar">Tap any empty tile to place a letter.</div>
+
+      <!-- Dynamic X * Y Grid -->
+      <div class="board-wrapper">
+        <div id="game-board" class="game-board"></div>
+      </div>
+
+      <!-- Input Bar for Placing a Letter -->
+      <div id="letter-bar" class="letter-bar hidden">
+        <span>Cell <strong id="selected-cell-label"></strong>:</span>
+        <input type="text" id="letter-input" maxlength="1" placeholder="A" autocomplete="off" />
+        <button id="confirm-letter-btn" class="btn primary small">Place</button>
+        <button id="cancel-letter-btn" class="btn secondary small">Cancel</button>
+      </div>
+
+      <!-- Game Over Banner -->
+      <div id="game-over-panel" class="card hidden" style="margin-top: 12px; text-align: center;">
+        <h2 id="winner-text">Game Over!</h2>
+        <button id="restart-btn" class="btn primary" style="margin-top: 10px;">Play Again</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Firebase & App Logic -->
+  <script type="module" src="app.js"></script>
+</body>
+</html>
