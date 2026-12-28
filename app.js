@@ -16,7 +16,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ==========================================
-// 1. YOUR FIREBASE CONFIG
+// 1. FIREBASE CONFIG
 // ==========================================
 const firebaseConfig = {
   apiKey: "AIzaSyBL-NmuayBffK6FdIE5IuRk9F3UXj_aqvI",
@@ -111,9 +111,11 @@ const state = {
   isSolo: false,
   powerupMode: null,
   timerInterval: null,
+  timerKey: "",
   lastReactionSeen: 0,
   statsCounted: false,
-  lastMissedMove: null
+  lastMissedMove: null,
+  boardSignature: ""
 };
 
 const els = {
@@ -275,7 +277,7 @@ ensureAnonymousAuth()
   });
 
 // ==========================================
-// 6. STRICT DICTIONARY WORD VALIDATION
+// 6. FAST DICTIONARY + PERSISTENT CACHE
 // ==========================================
 const CORE_TWO_LETTER_DEFS = {
   AM: "First-person singular present of 'be'.",
@@ -304,15 +306,60 @@ const CORE_TWO_LETTER_DEFS = {
   WE: "Used by a speaker to refer to themselves and others."
 };
 
+// High-frequency common words to avoid API misses/lag on grid plays
+const COMMON_WORDS = new Set([
+  "CAT","DOG","BAT","RAT","HAT","MAT","SAT","FAT","CAR","BAR","JAR","TAR","EAR","FAR","WAR",
+  "SUN","RUN","FUN","BUN","PAN","MAN","CAN","FAN","VAN","RAN","PEN","TEN","HEN","MEN","DEN",
+  "BIG","DIG","FIG","PIG","WIG","SIT","HIT","BIT","FIT","PIT","LIT","HOT","POT","LOT","COT",
+  "BOX","FOX","COX","MAP","TAP","CAP","LAP","NAP","GAP","CUP","PUP","BUS","TOP","HOP","POP",
+  "BED","RED","LED","FED","WED","JOB","SOB","ROB","COB","AGE","ACE","ICE","OAK","OIL","OLD",
+  "NEW","NOW","ONE","TWO","SIX","FLY","CRY","DRY","TRY","SKY","SHY","WHY","SEA","TEA","PEA",
+  "BEE","SEE","LEE","FEE","EAT","ATE","EAR","EYE","AIR","ARM","ART","ASK","BAD","BAG","BAY",
+  "BOY","TOY","JOY","KEY","LAY","PAY","SAY","WAY","DAY","MAY","PAD","SAD","MAD","DAD","LAD",
+  "TREE","FREE","FLEE","KNEE","BOOK","LOOK","COOK","HOOK","GOOD","WOOD","FOOD","MOOD","ROOM",
+  "TIME","LINE","MINE","FINE","PINE","WINE","FIRE","TIRE","WIRE","HIRE","GAME","NAME","CAME",
+  "SAME","TAME","CAKE","MAKE","LAKE","TAKE","BAKE","HOPE","ROPE","COPE","NOPE","BOAT","COAT",
+  "GOAT","ROAD","LOAD","TOAD","RAIN","PAIN","MAIN","GAIN","TAIL","MAIL","NAIL","SAIL","BEAR",
+  "DEER","FEAR","NEAR","TEAR","WEAR","YEAR","BIRD","WORD","WORK","FORK","PARK","DARK","BARK",
+  "MARK","STAR","WARM","FARM","HARM","CARD","HARD","YARD","HAND","LAND","SAND","BAND","SEND",
+  "BEND","LEND","MEND","TEND","BEST","REST","WEST","TEST","NEST","PEST","FAST","LAST","PAST",
+  "CAST","MAST","GOLD","COLD","HOLD","FOLD","SOLD","TOLD","BOLD","SHIP","CHIP","TRIP","SKIP",
+  "SLIP","FLIP","GRIP","STOP","DROP","SHOP","PROP","PLOP","STAR","PLAY","STAY","GRAY","SPRAY",
+  "PLAN","SCAN","SPAN","CLAN","SLAP","CLAP","TRAP","WRAP","SNAP","SWIM","SLIM","GRIM","TRIM"
+]);
+
 const wordCache = new Map();
+try {
+  const saved = JSON.parse(localStorage.getItem("wg_word_cache") || "[]");
+  if (Array.isArray(saved)) saved.forEach(([k, v]) => wordCache.set(k, v));
+} catch {}
+
+function persistWordCache() {
+  try {
+    const entries = Array.from(wordCache.entries()).slice(-400);
+    localStorage.setItem("wg_word_cache", JSON.stringify(entries));
+  } catch {}
+}
+
+function fetchWithTimeout(url, ms = 1800) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(id));
+}
 
 async function checkWord(word) {
   const clean = (word || "").trim().toUpperCase();
   if (!/^[A-Z]{2,}$/.test(clean)) return { valid: false, def: "" };
   if (wordCache.has(clean)) return wordCache.get(clean);
 
+  if (clean.length === 2 && Object.hasOwn(CORE_TWO_LETTER_DEFS, clean)) {
+    const entry = { valid: true, def: CORE_TWO_LETTER_DEFS[clean] };
+    wordCache.set(clean, entry);
+    return entry;
+  }
+
   try {
-    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${clean.toLowerCase()}`);
+    const res = await fetchWithTimeout(`https://api.dictionaryapi.dev/api/v2/entries/en/${clean.toLowerCase()}`, 1800);
     if (res.ok) {
       const json = await res.json();
       const firstEntry = Array.isArray(json) ? json[0] : null;
@@ -320,14 +367,16 @@ async function checkWord(word) {
       if (def) {
         const entry = { valid: true, def };
         wordCache.set(clean, entry);
+        persistWordCache();
         return entry;
       }
     }
   } catch {}
 
-  if (clean.length === 2 && Object.hasOwn(CORE_TWO_LETTER_DEFS, clean)) {
-    const entry = { valid: true, def: CORE_TWO_LETTER_DEFS[clean] };
+  if (COMMON_WORDS.has(clean)) {
+    const entry = { valid: true, def: "Common English word (offline fallback)." };
     wordCache.set(clean, entry);
+    persistWordCache();
     return entry;
   }
 
@@ -337,7 +386,7 @@ async function checkWord(word) {
 }
 
 // ==========================================
-// 7. HELPERS & FORWARD WORD EXTRACTION
+// 7. HELPERS & WORD EXTRACTION
 // ==========================================
 function generateRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -386,10 +435,6 @@ function generateBonusMap(rows, cols, seeded = false) {
   return map;
 }
 
-/**
- * Only left-to-right (horizontal) and top-to-bottom (vertical)
- * contiguous runs containing (r, c) with length >= 2.
- */
 function getWordsAtCell(grid, rows, cols, r, c) {
   const getChar = (row, col) => {
     const v = grid[`${row}_${col}`] || "";
@@ -454,6 +499,13 @@ function spawnEmoji(emoji) {
   el.style.left = `${15 + Math.random() * 70}%`;
   els.reactionsLayer.appendChild(el);
   setTimeout(() => el.remove(), 2200);
+}
+
+function getActiveTurnOrder(data) {
+  const players = data.players || {};
+  const raw = Array.isArray(data.turnOrder) ? data.turnOrder : Object.keys(players);
+  const filtered = raw.filter((pid) => Boolean(players[pid]));
+  return filtered.length > 0 ? filtered : Object.keys(players);
 }
 
 // ==========================================
@@ -559,6 +611,7 @@ els.dailyBtn?.addEventListener("click", () => {
     filledCount: 0,
     gameOver: false
   };
+  state.boardSignature = "";
   showError("");
   switchScreen(els.gameScreen);
   renderGame();
@@ -603,7 +656,7 @@ els.joinBtn?.addEventListener("click", async () => {
         swapsLeft: 1,
         joinedAt: Date.now()
       };
-      const order = data.turnOrder ? [...data.turnOrder] : [];
+      const order = Array.isArray(data.turnOrder) ? [...data.turnOrder] : Object.keys(data.players || {});
       if (!order.includes(state.playerId)) order.push(state.playerId);
       updates["turnOrder"] = order;
       updates["statusMessage"] = `${name} joined the room!`;
@@ -621,8 +674,10 @@ els.joinBtn?.addEventListener("click", async () => {
 });
 
 function joinRoomListener(code) {
+  if (state.roomRef) off(state.roomRef);
   state.roomCode = code;
   state.roomRef = ref(db, `rooms/${code}`);
+  state.boardSignature = "";
   if (els.displayRoomCode) els.displayRoomCode.textContent = code;
   showError("");
   switchScreen(els.gameScreen);
@@ -645,11 +700,13 @@ function joinRoomListener(code) {
 function leaveRoom() {
   if (state.roomRef) off(state.roomRef);
   clearInterval(state.timerInterval);
+  state.timerKey = "";
   state.roomRef = null;
   state.roomCode = null;
   state.selectedCell = null;
   state.powerupMode = null;
   state.lastMissedMove = null;
+  state.boardSignature = "";
   state.isSolo = false;
   els.letterBar?.classList.add("hidden");
   switchScreen(els.lobbyScreen);
@@ -663,46 +720,56 @@ els.copyCodeBtn?.addEventListener("click", () => {
 });
 
 // ==========================================
-// 9. TIMER MANAGEMENT
+// 9. TIMER & STUCK-TURN RECOVERY
 // ==========================================
-function updateTimerLoop() {
-  clearInterval(state.timerInterval);
-  const data = state.roomData;
-  if (!data || data.gameOver || !els.timerBadge) {
+function syncTimerLoop(data, turnOrder) {
+  const isSpeed = data.mode === "speed";
+  const hasTurnTimer = !isSpeed && Number(data.turnTimerSec) > 0;
+  if (!data || data.gameOver || (!isSpeed && !hasTurnTimer)) {
+    clearInterval(state.timerInterval);
+    state.timerInterval = null;
+    state.timerKey = "";
     els.timerBadge?.classList.add("hidden");
     return;
   }
 
-  const isSpeed = data.mode === "speed";
-  const hasTurnTimer = !isSpeed && data.turnTimerSec > 0;
-  if (!isSpeed && !hasTurnTimer) {
-    els.timerBadge.classList.add("hidden");
-    return;
-  }
+  const key = `${state.roomCode}|${data.mode}|${data.currentTurnIndex}|${data.turnStartedAt}|${data.roundEndsAt}|${data.turnTimerSec}`;
+  if (key === state.timerKey && state.timerInterval) return;
 
-  els.timerBadge.classList.remove("hidden");
+  clearInterval(state.timerInterval);
+  state.timerKey = key;
+  els.timerBadge?.classList.remove("hidden");
+
   const tick = () => {
     const now = Date.now();
     let remaining = 0;
     if (isSpeed) {
-      remaining = Math.max(0, Math.ceil((data.roundEndsAt - now) / 1000));
+      remaining = Math.max(0, Math.ceil(((data.roundEndsAt || now) - now) / 1000));
       if (remaining === 0 && !data.gameOver && !state.isSolo && state.roomRef) {
-        update(state.roomRef, { gameOver: true, statusMessage: "Time's up! Speed Round finished." });
+        update(state.roomRef, { gameOver: true, statusMessage: "Time's up! Speed Round finished." }).catch(() => {});
         clearInterval(state.timerInterval);
+        state.timerInterval = null;
       }
     } else {
-      remaining = Math.max(0, Math.ceil((data.turnStartedAt + data.turnTimerSec * 1000 - now) / 1000));
-      const currentPid = data.turnOrder[data.currentTurnIndex % data.turnOrder.length];
-      if (remaining === 0 && currentPid === state.playerId && !state.isSubmitting && state.roomRef) {
+      const started = data.turnStartedAt || now;
+      remaining = Math.max(0, Math.ceil((started + data.turnTimerSec * 1000 - now) / 1000));
+      const currentPid = turnOrder[data.currentTurnIndex % turnOrder.length];
+      const graceExpired = remaining === 0 && now - (started + data.turnTimerSec * 1000) > 2500;
+      if ((remaining === 0 && currentPid === state.playerId || graceExpired) && !state.isSubmitting && !state.isSolo && state.roomRef) {
+        const nextIdx = (data.currentTurnIndex + 1) % turnOrder.length;
+        const skippedName = data.players?.[currentPid]?.name || "Player";
         update(state.roomRef, {
-          currentTurnIndex: (data.currentTurnIndex + 1) % data.turnOrder.length,
+          turnOrder,
+          currentTurnIndex: nextIdx,
           turnStartedAt: Date.now(),
-          statusMessage: `${state.playerName} ran out of time! Turn skipped.`
-        });
+          statusMessage: `${skippedName}'s turn timed out — skipped.`
+        }).catch(() => {});
       }
     }
-    els.timerBadge.textContent = `${remaining}s`;
-    els.timerBadge.classList.toggle("urgent", remaining <= 5);
+    if (els.timerBadge) {
+      els.timerBadge.textContent = `${remaining}s`;
+      els.timerBadge.classList.toggle("urgent", remaining <= 5);
+    }
   };
   tick();
   state.timerInterval = setInterval(tick, 1000);
@@ -774,6 +841,7 @@ els.approveSuggestionBtn?.addEventListener("click", async () => {
     : (target.longestWord || "");
 
   wordCache.set(sug.word, { valid: true, def: `Approved by ${state.playerName} in room.` });
+  persistWordCache();
   sfx.winWord();
 
   await update(state.roomRef, {
@@ -802,20 +870,21 @@ els.emojiBar?.querySelectorAll(".emoji-btn").forEach((btn) => {
     if (state.isSolo || !state.roomRef) {
       spawnEmoji(emoji);
     } else {
-      update(state.roomRef, { reaction: { emoji, ts: Date.now() } });
+      update(state.roomRef, { reaction: { emoji, ts: Date.now() } }).catch(() => {});
     }
   });
 });
 
 // ==========================================
-// 11. RENDERING
+// 11. RENDERING (CACHED BOARD REBUILD)
 // ==========================================
 function renderGame() {
   const data = state.roomData;
   if (!data) return;
 
-  const turnOrder = data.turnOrder || [];
-  const currentPlayerId = turnOrder[data.currentTurnIndex % turnOrder.length];
+  const turnOrder = getActiveTurnOrder(data);
+  const safeIdx = turnOrder.length > 0 ? (data.currentTurnIndex || 0) % turnOrder.length : 0;
+  const currentPlayerId = turnOrder[safeIdx];
   const isSpeed = data.mode === "speed";
   const isMyTurn = (isSpeed || currentPlayerId === state.playerId) && !data.gameOver;
   const currentPlayerName = data.players?.[currentPlayerId]?.name || "Player";
@@ -896,9 +965,14 @@ function renderGame() {
 
   if (els.statusBar) els.statusBar.textContent = data.statusMessage || "";
 
-  if (els.board) {
+  const selKey = state.selectedCell ? `${state.selectedCell.r}_${state.selectedCell.c}_${state.selectedCell.isSwap}` : "";
+  const lastKey = data.lastMove ? `${data.lastMove.r}_${data.lastMove.c}` : "";
+  const gridSig = `${data.rows}x${data.cols}|${isMyTurn}|${state.powerupMode || ""}|${selKey}|${lastKey}|${JSON.stringify(data.grid || {})}`;
+
+  if (els.board && gridSig !== state.boardSignature) {
+    state.boardSignature = gridSig;
     els.board.style.gridTemplateColumns = `repeat(${data.cols}, minmax(28px, 1fr))`;
-    els.board.innerHTML = "";
+    const frag = document.createDocumentFragment();
 
     for (let r = 0; r < data.rows; r++) {
       for (let c = 0; c < data.cols; c++) {
@@ -938,10 +1012,13 @@ function renderGame() {
           if (state.powerupMode === "block") {
             if (val) return;
             sfx.drop();
+            const nextTurn = isSpeed ? safeIdx : (safeIdx + 1) % turnOrder.length;
             const updates = {
               [`grid/${key}`]: "#",
-              [`players/${state.playerId}/blocksLeft`]: (me.blocksLeft || 1) - 1,
+              [`players/${state.playerId}/blocksLeft`]: Math.max(0, (me.blocksLeft || 1) - 1),
               filledCount: (data.filledCount || 0) + 1,
+              currentTurnIndex: nextTurn,
+              turnStartedAt: Date.now(),
               statusMessage: `${state.playerName} locked cell (${r + 1}, ${c + 1})! 🔒`
             };
             state.powerupMode = null;
@@ -950,6 +1027,7 @@ function renderGame() {
               me.blocksLeft = Math.max(0, (me.blocksLeft || 1) - 1);
               data.filledCount = (data.filledCount || 0) + 1;
               data.statusMessage = updates.statusMessage;
+              state.boardSignature = "";
               renderGame();
             } else {
               await update(state.roomRef, updates);
@@ -977,9 +1055,11 @@ function renderGame() {
           renderGame();
         });
 
-        els.board.appendChild(cell);
+        frag.appendChild(cell);
       }
     }
+
+    els.board.replaceChildren(frag);
   }
 
   if (els.wordHistory) {
@@ -987,7 +1067,7 @@ function renderGame() {
     if (hist.length === 0) {
       els.wordHistory.innerHTML = `<div class="muted">No words formed yet.</div>`;
     } else {
-      els.wordHistory.innerHTML = "";
+      const frag = document.createDocumentFragment();
       [...hist].reverse().forEach((item) => {
         const pill = document.createElement("button");
         pill.className = "word-pill";
@@ -1000,8 +1080,9 @@ function renderGame() {
           const checked = await checkWord(item.word);
           els.defBody.textContent = checked.valid ? checked.def : "Definition unavailable right now.";
         });
-        els.wordHistory.appendChild(pill);
+        frag.appendChild(pill);
       });
+      els.wordHistory.replaceChildren(frag);
     }
   }
 
@@ -1045,7 +1126,7 @@ function renderGame() {
     els.gameOverPanel?.classList.add("hidden");
   }
 
-  updateTimerLoop();
+  syncTimerLoop(data, turnOrder);
 }
 
 els.closeDefBtn?.addEventListener("click", () => els.defModal?.classList.add("hidden"));
@@ -1054,7 +1135,7 @@ els.defModal?.addEventListener("click", (e) => {
 });
 
 // ==========================================
-// 12. SUBMITTING A LETTER (LONGEST WORD ONLY)
+// 12. SUBMITTING A LETTER (PARALLEL CHECKS)
 // ==========================================
 els.cancelLetterBtn?.addEventListener("click", () => {
   state.selectedCell = null;
@@ -1083,16 +1164,14 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
   const { r, c, isSwap } = state.selectedCell;
   const key = `${r}_${c}`;
   const data = state.roomData;
-  const me = data.players[state.playerId];
+  const turnOrder = getActiveTurnOrder(data);
+  const safeIdx = turnOrder.length > 0 ? (data.currentTurnIndex || 0) % turnOrder.length : 0;
+  const me = data.players?.[state.playerId] || { name: state.playerName, score: 0, streak: 0, misses: 0, combos: 0, longestWord: "", blocksLeft: 1, swapsLeft: 1 };
   const nextGrid = { ...(data.grid || {}), [key]: letter };
 
   const candidates = getWordsAtCell(nextGrid, data.rows, data.cols, r, c);
-  const validWords = [];
-
-  for (const word of candidates) {
-    const check = await checkWord(word);
-    if (check.valid) validWords.push(word);
-  }
+  const checks = await Promise.all(candidates.map((word) => checkWord(word).then((res) => ({ word, res }))));
+  const validWords = checks.filter((x) => x.res.valid).map((x) => x.word);
 
   const bestWord = validWords.length > 0
     ? [...validWords].sort((a, b) => {
@@ -1101,9 +1180,7 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
       })[0]
     : "";
 
-  state.lastMissedMove = bestWord
-    ? null
-    : { r, c, key, letter, candidates };
+  state.lastMissedMove = bestWord ? null : { r, c, key, letter, candidates };
 
   let pointsEarned = 0;
   let basePts = 0;
@@ -1157,8 +1234,8 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
   const newFilledCount = isSwap ? (data.filledCount || 0) : (data.filledCount || 0) + 1;
   const isGameOver = newFilledCount >= data.rows * data.cols;
   const nextTurnIndex = data.mode === "speed"
-    ? data.currentTurnIndex
-    : (data.currentTurnIndex + 1) % data.turnOrder.length;
+    ? safeIdx
+    : (safeIdx + 1) % Math.max(1, turnOrder.length);
 
   const moveMsg = bestWord
     ? `${state.playerName} played '${letter}' → ${bestWord} (+${pointsEarned} pts)${bonusNote}`
@@ -1170,6 +1247,7 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
 
   const updatedPlayer = {
     ...me,
+    name: me.name || state.playerName,
     score: (me.score || 0) + pointsEarned,
     streak: bestWord ? (me.streak || 0) + 1 : 0,
     misses: bestWord ? (me.misses || 0) : (me.misses || 0) + 1,
@@ -1187,11 +1265,13 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
       data.statusMessage = moveMsg;
       data.history = newHistory;
       data.gameOver = isGameOver;
+      state.boardSignature = "";
       renderGame();
     } else {
       await update(state.roomRef, {
         [`grid/${key}`]: letter,
         [`players/${state.playerId}`]: updatedPlayer,
+        turnOrder,
         lastMove: { r, c, letter },
         filledCount: newFilledCount,
         currentTurnIndex: nextTurnIndex,
@@ -1226,6 +1306,7 @@ els.restartBtn?.addEventListener("click", async () => {
       score: 0, streak: 0, misses: 0, combos: 0, longestWord: "", blocksLeft: 1, swapsLeft: 1
     };
     state.roomData.statusMessage = "Daily Challenge restarted!";
+    state.boardSignature = "";
     renderGame();
     return;
   }
