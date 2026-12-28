@@ -439,12 +439,30 @@ function generateBonusMap(rows, cols, seeded = false) {
   return map;
 }
 
+function getUsedWordsSet(data) {
+  const set = new Set();
+  if (Array.isArray(data?.usedWords)) {
+    data.usedWords.forEach((w) => {
+      if (typeof w === "string" && w.trim()) set.add(w.trim().toUpperCase());
+    });
+  }
+  if (Array.isArray(data?.history)) {
+    data.history.forEach((item) => {
+      if (item?.word) set.add(String(item.word).trim().toUpperCase());
+    });
+  }
+  return set;
+}
+
 /**
  * Scans the entire row r (left-to-right) and entire column c (top-to-bottom),
- * splitting on empty cells or '#' blocks, and collects all 2+ letter words
- * (including substrings so longer/embedded words are never missed).
+ * splitting on empty cells or '#' blocks. Returns only 2+ letter words/substrings
+ * where `placedLetter` is mandatory AND sits strictly at the start or end.
  */
-function getWordsAtCell(grid, rows, cols, r, c) {
+function getWordsAtCell(grid, rows, cols, r, c, placedLetter) {
+  const target = (placedLetter || "").toUpperCase();
+  if (!/^[A-Z]$/.test(target)) return [];
+
   const getChar = (row, col) => {
     const v = grid[`${row}_${col}`] || "";
     return v === "#" ? "" : v.toUpperCase();
@@ -469,13 +487,11 @@ function getWordsAtCell(grid, rows, cols, r, c) {
     if (cur.length >= 2) segments.push(cur);
 
     for (const seg of segments) {
-      if (!seen.has(seg)) {
-        seen.add(seg);
-        candidates.push(seg);
-      }
       for (let i = 0; i < seg.length; i++) {
         for (let len = 2; i + len <= seg.length; len++) {
           const sub = seg.slice(i, i + len);
+          const startsOrEndsWithLetter = sub[0] === target || sub[sub.length - 1] === target;
+          if (!startsOrEndsWithLetter) continue;
           if (!seen.has(sub)) {
             seen.add(sub);
             candidates.push(sub);
@@ -584,6 +600,7 @@ els.createBtn?.addEventListener("click", async () => {
       currentTurnIndex: 0,
       lastMove: null,
       history: [],
+      usedWords: [],
       chat: [],
       pendingSuggestion: null,
       paused: false,
@@ -632,6 +649,7 @@ els.dailyBtn?.addEventListener("click", () => {
     currentTurnIndex: 0,
     lastMove: null,
     history: [],
+    usedWords: [],
     chat: [],
     pendingSuggestion: null,
     paused: false,
@@ -876,6 +894,12 @@ els.suggestBtn?.addEventListener("click", async () => {
     return;
   }
 
+  const usedWords = getUsedWordsSet(state.roomData);
+  if (usedWords.has(word)) {
+    if (els.statusBar) els.statusBar.textContent = `"${word}" was already used in this game.`;
+    return;
+  }
+
   const basePts = scoreForWordLength(word.length);
   await update(state.roomRef, {
     pendingSuggestion: {
@@ -898,6 +922,8 @@ els.approveSuggestionBtn?.addEventListener("click", async () => {
   if (!target) return;
 
   const totalAward = (sug.basePts || 2) + (sug.bonusPts || SUGGEST_BONUS_POINTS);
+  const usedWords = getUsedWordsSet(state.roomData);
+  usedWords.add(sug.word);
   const nextHistory = [
     ...(state.roomData.history || []),
     { word: sug.word, pts: totalAward, by: `${sug.byName} (approved)` }
@@ -915,6 +941,7 @@ els.approveSuggestionBtn?.addEventListener("click", async () => {
     [`players/${sug.byUid}/streak`]: (target.streak || 0) + 1,
     [`players/${sug.byUid}/longestWord`]: nextLongest,
     history: nextHistory,
+    usedWords: Array.from(usedWords),
     pendingSuggestion: null,
     statusMessage: `${state.playerName} approved "${sug.word}"! ${sug.byName} gets +${totalAward} pts (${sug.basePts} + ${sug.bonusPts} bonus).`
   });
@@ -1289,8 +1316,10 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
   const me = data.players?.[state.playerId] || { name: state.playerName, score: 0, streak: 0, misses: 0, combos: 0, longestWord: "", blocksLeft: 1, swapsLeft: 1 };
   const nextGrid = { ...(data.grid || {}), [key]: letter };
 
-  const candidates = getWordsAtCell(nextGrid, data.rows, data.cols, r, c);
-  const checks = await Promise.all(candidates.map((word) => checkWord(word).then((res) => ({ word, res }))));
+  const usedWords = getUsedWordsSet(data);
+  const candidates = getWordsAtCell(nextGrid, data.rows, data.cols, r, c, letter);
+  const unusedCandidates = candidates.filter((w) => !usedWords.has(w));
+  const checks = await Promise.all(unusedCandidates.map((word) => checkWord(word).then((res) => ({ word, res }))));
   const validWords = checks.filter((x) => x.res.valid).map((x) => x.word);
 
   const bestWord = validWords.length > 0
@@ -1300,7 +1329,8 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
       })[0]
     : "";
 
-  state.lastMissedMove = bestWord ? null : { r, c, key, letter, candidates };
+  const hadOnlyRepeatedValid = !bestWord && candidates.some((w) => usedWords.has(w));
+  state.lastMissedMove = bestWord ? null : { r, c, key, letter, candidates: unusedCandidates };
 
   let pointsEarned = 0;
   let basePts = 0;
@@ -1359,11 +1389,15 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
 
   const moveMsg = bestWord
     ? `${state.playerName} played '${letter}' → ${bestWord} (+${pointsEarned} pts)${bonusNote}`
-    : `${state.playerName} played '${letter}' — no valid word${bonusNote}`;
+    : hadOnlyRepeatedValid
+    ? `${state.playerName} played '${letter}' — already-used word skipped${bonusNote}`
+    : `${state.playerName} played '${letter}' — no start/end word match${bonusNote}`;
 
   const newHistory = bestWord
     ? [...(data.history || []), { word: bestWord, pts: basePts, by: state.playerName }]
     : (data.history || []);
+
+  if (bestWord) usedWords.add(bestWord);
 
   const updatedPlayer = {
     ...me,
@@ -1384,6 +1418,7 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
       data.filledCount = newFilledCount;
       data.statusMessage = moveMsg;
       data.history = newHistory;
+      data.usedWords = Array.from(usedWords);
       data.gameOver = isGameOver;
       state.boardSignature = "";
       renderGame();
@@ -1397,6 +1432,7 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
         currentTurnIndex: nextTurnIndex,
         turnStartedAt: Date.now(),
         history: newHistory,
+        usedWords: Array.from(usedWords),
         statusMessage: moveMsg,
         gameOver: isGameOver
       });
@@ -1419,6 +1455,7 @@ els.restartBtn?.addEventListener("click", async () => {
     state.roomData.filledCount = 0;
     state.roomData.lastMove = null;
     state.roomData.history = [];
+    state.roomData.usedWords = [];
     state.roomData.pendingSuggestion = null;
     state.roomData.paused = false;
     state.roomData.gameOver = false;
@@ -1438,6 +1475,7 @@ els.restartBtn?.addEventListener("click", async () => {
     filledCount: 0,
     lastMove: null,
     history: [],
+    usedWords: [],
     pendingSuggestion: null,
     paused: false,
     pausedRemainingMs: null,
