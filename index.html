@@ -16,7 +16,7 @@
       <div class="card">
         <div class="header-top">
           <h1 class="title">WordGrid</h1>
-          <button id="sound-toggle-lobby" class="icon-btn" title="Toggle Sound">🔊</button>
+          <button id="sound-toggle-lobby" class="icon-btn" type="button" title="Toggle Sound">🔊</button>
         </div>
         <p class="subtitle">Multiplayer customizable word builder</p>
 
@@ -68,14 +68,14 @@
           <input type="text" id="room-theme" placeholder="Optional: e.g. Animals, Food, Movies" maxlength="24" />
         </div>
 
-        <button id="create-room-btn" class="btn primary">Create New Room</button>
-        <button id="daily-challenge-btn" class="btn accent" style="margin-top: 8px;">📅 Play Solo Daily Challenge</button>
+        <button id="create-room-btn" class="btn primary" type="button">Create New Room</button>
+        <button id="daily-challenge-btn" class="btn accent" type="button" style="margin-top: 8px;">📅 Play Solo Daily Challenge</button>
 
         <div class="divider"><span>OR JOIN A ROOM</span></div>
 
         <div class="join-row">
           <input type="text" id="room-code-input" placeholder="ROOM CODE" maxlength="6" />
-          <button id="join-room-btn" class="btn secondary">Join</button>
+          <button id="join-room-btn" class="btn secondary" type="button">Join</button>
         </div>
 
         <p id="lobby-error" class="error-text"></p>
@@ -87,11 +87,11 @@
       <header class="game-header">
         <div class="room-badge">
           Room: <strong id="display-room-code">----</strong>
-          <button id="copy-code-btn" class="icon-btn" title="Copy code">📋</button>
+          <button id="copy-code-btn" class="icon-btn" type="button" title="Copy code">📋</button>
         </div>
         <div class="header-actions">
-          <button id="sound-toggle-game" class="icon-btn" title="Toggle Sound">🔊</button>
-          <button id="leave-room-btn" class="btn small danger">Leave</button>
+          <button id="sound-toggle-game" class="icon-btn" type="button" title="Toggle Sound">🔊</button>
+          <button id="leave-room-btn" class="btn small danger" type="button">Leave</button>
         </div>
       </header>
 
@@ -108,17 +108,27 @@
       <!-- Toast / Last Move Info -->
       <div id="status-bar" class="status-bar">Tap any empty tile to place a letter.</div>
 
-      <!-- Power-Ups & Reactions -->
+      <!-- Power-Ups, Suggest & Reactions -->
       <div class="tools-row">
         <div id="powerups-bar" class="powerups-bar">
-          <button id="powerup-block-btn" class="tool-btn" title="Block an empty tile">🔒 Block (<span id="block-count">1</span>)</button>
-          <button id="powerup-swap-btn" class="tool-btn" title="Swap any filled letter">🔄 Swap (<span id="swap-count">1</span>)</button>
+          <button id="powerup-block-btn" class="tool-btn" type="button" title="Block an empty tile">🔒 Block (<span id="block-count">1</span>)</button>
+          <button id="powerup-swap-btn" class="tool-btn" type="button" title="Swap any filled letter">🔄 Swap (<span id="swap-count">1</span>)</button>
+          <button id="suggest-word-btn" class="tool-btn" type="button" title="Suggest a missing word for approval">✍️ Suggest</button>
         </div>
         <div id="emoji-bar" class="emoji-bar">
-          <button class="emoji-btn" data-emoji="😂">😂</button>
-          <button class="emoji-btn" data-emoji="🔥">🔥</button>
-          <button class="emoji-btn" data-emoji="😱">😱</button>
-          <button class="emoji-btn" data-emoji="👏">👏</button>
+          <button class="emoji-btn" type="button" data-emoji="😂">😂</button>
+          <button class="emoji-btn" type="button" data-emoji="🔥">🔥</button>
+          <button class="emoji-btn" type="button" data-emoji="😱">😱</button>
+          <button class="emoji-btn" type="button" data-emoji="👏">👏</button>
+        </div>
+      </div>
+
+      <!-- Pending Word Suggestion Approval -->
+      <div id="suggestion-panel" class="suggestion-panel hidden">
+        <div id="suggestion-text" class="suggestion-text"></div>
+        <div class="suggestion-actions">
+          <button id="approve-suggestion-btn" class="btn small accent" type="button">Approve</button>
+          <button id="reject-suggestion-btn" class="btn small danger" type="button">Reject</button>
         </div>
       </div>
 
@@ -137,10 +147,10 @@
 
       <!-- Input Bar for Placing / Swapping a Letter -->
       <div id="letter-bar" class="letter-bar hidden">
-        <span id="letter-bar-label">Cell <strong id="selected-cell-label"></strong>:</span>
+        <span id="letter-bar-label">Cell <strong></strong>:</span>
         <input type="text" id="letter-input" maxlength="1" placeholder="A" autocomplete="off" />
-        <button id="confirm-letter-btn" class="btn primary small">Place</button>
-        <button id="cancel-letter-btn" class="btn secondary small">Cancel</button>
+        <button id="confirm-letter-btn" class="btn primary small" type="button">Place</button>
+        <button id="cancel-letter-btn" class="btn secondary small" type="button">Cancel</button>
       </div>
 
       <!-- Word History Log -->
@@ -155,7 +165,7 @@
       <div id="game-over-panel" class="card hidden" style="margin-top: 12px; text-align: center;">
         <h2 id="winner-text">Game Over!</h2>
         <div id="awards-list" class="awards-list"></div>
-        <button id="restart-btn" class="btn primary" style="margin-top: 10px;">Play Again</button>
+        <button id="restart-btn" class="btn primary" type="button" style="margin-top: 10px;">Play Again</button>
       </div>
     </section>
 
@@ -164,14 +174,13 @@
       <div class="modal-card">
         <div class="modal-header">
           <h3 id="def-word">WORD</h3>
-          <button id="close-def-btn" class="icon-btn">✖</button>
+          <button id="close-def-btn" class="icon-btn" type="button">✖</button>
         </div>
         <p id="def-body" class="def-body">Loading definition...</p>
       </div>
     </div>
   </div>
 
-  <!-- Firebase & App Logic -->
   <script type="module" src="app.js"></script>
 </body>
 </html>
