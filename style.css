@@ -165,11 +165,18 @@ input:focus, select:focus { border-color: var(--primary); }
 .btn.small { padding: 7px 12px; font-size: 0.82rem; width: auto; }
 
 .icon-btn {
-  background: none;
-  border: none;
+  background: var(--surface);
+  border: 1px solid var(--surface-light);
+  border-radius: 8px;
+  padding: 5px 8px;
   cursor: pointer;
-  font-size: 1.15rem;
+  font-size: 1.05rem;
   color: var(--text);
+}
+
+.icon-btn.paused-active {
+  border-color: var(--warning);
+  background: rgba(245, 158, 11, 0.25);
 }
 
 .error-text {
@@ -190,7 +197,7 @@ input:focus, select:focus { border-color: var(--primary); }
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .room-badge {
@@ -231,6 +238,11 @@ input:focus, select:focus { border-color: var(--primary); }
 .turn-banner.waiting {
   background: var(--surface-light);
   color: var(--text-muted);
+}
+
+.turn-banner.paused {
+  background: var(--warning);
+  color: #0f172a;
 }
 
 .timer-badge {
@@ -467,7 +479,7 @@ input:focus, select:focus { border-color: var(--primary); }
   font-size: 1.2rem;
 }
 
-.history-card {
+.history-card, .chat-card {
   background: var(--surface);
   border-radius: var(--radius);
   padding: 10px 12px;
@@ -505,6 +517,41 @@ input:focus, select:focus { border-color: var(--primary); }
 }
 
 .word-pill:hover { border-color: var(--primary); }
+
+.chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 130px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+  padding: 4px 2px;
+}
+
+.chat-msg {
+  background: var(--bg);
+  border: 1px solid var(--surface-light);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 0.8rem;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.chat-msg strong {
+  color: #a5b4fc;
+  margin-right: 5px;
+}
+
+.chat-form {
+  display: flex;
+  gap: 6px;
+}
+
+.chat-form input {
+  padding: 8px 10px;
+  font-size: 0.88rem;
+}
 
 .awards-list {
   margin-top: 10px;
