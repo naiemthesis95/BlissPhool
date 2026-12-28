@@ -16,7 +16,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ==========================================
-// 1. YOUR FIREBASE CONFIG
+// 1. YOUR FIREBASE CONFIG (UNCHANGED)
 // ==========================================
 const firebaseConfig = {
   apiKey: "AIzaSyBL-NmuayBffK6FdIE5IuRk9F3UXj_aqvI",
@@ -108,10 +108,10 @@ const state = {
   roomData: null,
   isSubmitting: false,
   isSolo: false,
-  powerupMode: null,
+  powerupMode: null, // "block" | "swap" | null
   timerInterval: null,
   lastReactionSeen: 0,
-  statsCounted: false
+  lastTurnKey: ""
 };
 
 const els = {
@@ -163,6 +163,8 @@ const els = {
 };
 
 els.playerName.value = state.playerName;
+els.createBtn.disabled = true;
+els.joinBtn.disabled = true;
 renderStats();
 
 function syncSoundIcons() {
@@ -180,173 +182,60 @@ syncSoundIcons();
 });
 
 // ==========================================
-// 5. ANONYMOUS AUTHENTICATION (RESILIENT)
+// 5. ANONYMOUS AUTHENTICATION (UNCHANGED)
 // ==========================================
 let authReadyPromise = null;
-
-function setAuthButtonsEnabled(enabled) {
-  els.createBtn.disabled = !enabled;
-  els.joinBtn.disabled = !enabled;
-}
-
-function showError(msg) {
-  els.lobbyError.textContent = msg;
-}
-
-setAuthButtonsEnabled(false);
 
 function ensureAnonymousAuth() {
   if (auth.currentUser) {
     state.playerId = auth.currentUser.uid;
-    setAuthButtonsEnabled(true);
     return Promise.resolve(auth.currentUser);
   }
-  if (authReadyPromise) return authReadyPromise;
-
-  authReadyPromise = new Promise((resolve, reject) => {
-    let settled = false;
-    const timeout = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      unsubscribe();
-      authReadyPromise = null;
-      reject(new Error("Auth timed out. Check Firebase Anonymous Auth & Authorized domains."));
-    }, 10000);
-
-    const unsubscribe = onAuthStateChanged(
-      auth,
-      async (user) => {
-        if (settled) return;
+  if (!authReadyPromise) {
+    authReadyPromise = new Promise((resolve, reject) => {
+      const unsubscribe = onAuthStateChanged(auth, async (user) => {
         if (user) {
-          settled = true;
-          clearTimeout(timeout);
-          unsubscribe();
           state.playerId = user.uid;
-          setAuthButtonsEnabled(true);
+          els.createBtn.disabled = false;
+          els.joinBtn.disabled = false;
+          unsubscribe();
           resolve(user);
-          return;
+        } else {
+          try {
+            const cred = await signInAnonymously(auth);
+            state.playerId = cred.user.uid;
+            els.createBtn.disabled = false;
+            els.joinBtn.disabled = false;
+            unsubscribe();
+            resolve(cred.user);
+          } catch (err) {
+            unsubscribe();
+            reject(err);
+          }
         }
-        try {
-          const cred = await signInAnonymously(auth);
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeout);
-          unsubscribe();
-          state.playerId = cred.user.uid;
-          setAuthButtonsEnabled(true);
-          resolve(cred.user);
-        } catch (err) {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeout);
-          unsubscribe();
-          authReadyPromise = null;
-          reject(err);
-        }
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        unsubscribe();
-        authReadyPromise = null;
-        reject(err);
-      }
-    );
-  });
-
+      });
+    });
+  }
   return authReadyPromise;
 }
 
-showError("Connecting to Firebase...");
-ensureAnonymousAuth()
-  .then(() => showError(""))
-  .catch((err) => {
-    console.error("Anonymous auth failed:", err);
-    setAuthButtonsEnabled(true);
-    showError(err?.message || "Auth failed. Enable Anonymous sign-in in Firebase.");
-  });
+ensureAnonymousAuth().catch((err) => {
+  console.error("Anonymous auth failed:", err);
+  showError("Could not start anonymous session. Check Firebase Auth settings.");
+});
 
 // ==========================================
-// 6. WORD VALIDATION & DICTIONARY CACHE
-// ==========================================
-const TWO_LETTER_WORDS = new Set([
-  "AA","AB","AD","AE","AG","AH","AI","AL","AM","AN","AR","AS","AT","AW","AX","AY",
-  "BA","BE","BI","BO","BY",
-  "DA","DE","DO",
-  "ED","EF","EH","EL","EM","EN","ER","ES","ET","EX",
-  "FA","FE",
-  "GI","GO",
-  "HA","HE","HI","HM","HO",
-  "ID","IF","IN","IS","IT",
-  "JO",
-  "KA","KI",
-  "LA","LI","LO",
-  "MA","ME","MI","MM","MO","MU","MY",
-  "NA","NE","NO","NU",
-  "OD","OE","OF","OH","OI","OK","OM","ON","OP","OR","OS","OW","OX","OY",
-  "PA","PE","PI","PO",
-  "QI",
-  "RE",
-  "SH","SI","SO",
-  "TA","TI","TO",
-  "UH","UM","UN","UP","US","UT",
-  "WE","WO",
-  "XI","XU",
-  "YA","YE","YO",
-  "ZA"
-]);
-
-const wordCache = new Map();
-
-async function checkWord(word) {
-  const clean = word.toUpperCase();
-  if (clean.length < 2) return { valid: false, def: "" };
-  if (wordCache.has(clean)) return wordCache.get(clean);
-
-  if (clean.length === 2 && TWO_LETTER_WORDS.has(clean)) {
-    const res = { valid: true, def: "Valid 2-letter English word." };
-    wordCache.set(clean, res);
-    return res;
-  }
-
-  try {
-    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${clean.toLowerCase()}`);
-    if (res.ok) {
-      const json = await res.json();
-      const def = json?.[0]?.meanings?.[0]?.definitions?.[0]?.definition || "Valid English word.";
-      const entry = { valid: true, def };
-      wordCache.set(clean, entry);
-      return entry;
-    }
-  } catch {}
-
-  try {
-    const dmRes = await fetch(`https://api.datamuse.com/words?sp=${encodeURIComponent(clean.toLowerCase())}&max=5`);
-    if (dmRes.ok) {
-      const list = await dmRes.json();
-      const hit = Array.isArray(list) && list.some((item) => (item.word || "").toUpperCase() === clean);
-      if (hit) {
-        const entry = { valid: true, def: "Valid English word (verified via lexicon fallback)." };
-        wordCache.set(clean, entry);
-        return entry;
-      }
-    }
-  } catch {}
-
-  const fail = { valid: false, def: "" };
-  wordCache.set(clean, fail);
-  return fail;
-}
-
-// ==========================================
-// 7. HELPERS & BIDIRECTIONAL WORD EXTRACTION
+// 6. HELPERS
 // ==========================================
 function generateRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
   for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
   return code;
+}
+
+function showError(msg) {
+  els.lobbyError.textContent = msg;
 }
 
 function switchScreen(screen) {
@@ -389,70 +278,46 @@ function generateBonusMap(rows, cols, seeded = false) {
   return map;
 }
 
-function reverseStr(str) {
-  return str.split("").reverse().join("");
-}
-
-function collectSequenceCandidates(seq, seenSet, out) {
-  if (!seq || seq.length < 2) return;
-  const forward = seq.toUpperCase();
-  const backward = reverseStr(forward);
-
-  if (!seenSet.has(forward)) {
-    seenSet.add(forward);
-    out.push(forward);
-  }
-  if (backward !== forward && !seenSet.has(backward)) {
-    seenSet.add(backward);
-    out.push(backward);
+async function fetchWordDef(word) {
+  if (word.length < 3) return null;
+  try {
+    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word.toLowerCase()}`);
+    if (!res.ok) return null;
+    const json = await res.json();
+    const def = json?.[0]?.meanings?.[0]?.definitions?.[0]?.definition || "Valid English word.";
+    return def;
+  } catch {
+    return null;
   }
 }
 
 function getWordsAtCell(grid, rows, cols, r, c) {
   const getChar = (row, col) => {
     const v = grid[`${row}_${col}`] || "";
-    return v === "#" ? "" : v.toUpperCase();
+    return v === "#" ? "" : v;
   };
-
   const candidates = [];
-  const seen = new Set();
 
+  // Horizontal
   let startC = c;
   while (startC > 0 && getChar(r, startC - 1)) startC--;
   let endC = c;
   while (endC < cols - 1 && getChar(r, endC + 1)) endC++;
-
-  if (endC - startC + 1 >= 2) {
-    let line = "";
-    for (let col = startC; col <= endC; col++) line += getChar(r, col);
-    const relC = c - startC;
-
-    collectSequenceCandidates(line, seen, candidates);
-    for (let i = 0; i <= relC; i++) {
-      for (let j = relC; j < line.length; j++) {
-        const sub = line.slice(i, j + 1);
-        if (sub.length >= 2) collectSequenceCandidates(sub, seen, candidates);
-      }
-    }
+  if (endC - startC + 1 >= 3) {
+    let word = "";
+    for (let col = startC; col <= endC; col++) word += getChar(r, col);
+    candidates.push(word);
   }
 
+  // Vertical
   let startR = r;
   while (startR > 0 && getChar(startR - 1, c)) startR--;
   let endR = r;
   while (endR < rows - 1 && getChar(endR + 1, c)) endR++;
-
-  if (endR - startR + 1 >= 2) {
-    let line = "";
-    for (let row = startR; row <= endR; row++) line += getChar(row, c);
-    const relR = r - startR;
-
-    collectSequenceCandidates(line, seen, candidates);
-    for (let i = 0; i <= relR; i++) {
-      for (let j = relR; j < line.length; j++) {
-        const sub = line.slice(i, j + 1);
-        if (sub.length >= 2) collectSequenceCandidates(sub, seen, candidates);
-      }
-    }
+  if (endR - startR + 1 >= 3) {
+    let word = "";
+    for (let row = startR; row <= endR; row++) word += getChar(row, c);
+    candidates.push(word);
   }
 
   return candidates;
@@ -469,7 +334,6 @@ function hasAdjacentLetter(grid, rows, cols, r, c) {
 }
 
 function scoreForWordLength(len) {
-  if (len === 2) return 2;
   if (len === 3) return 3;
   if (len === 4) return 6;
   if (len === 5) return 10;
@@ -486,7 +350,7 @@ function spawnEmoji(emoji) {
 }
 
 // ==========================================
-// 8. ROOM CREATION, JOINING & DAILY SOLO
+// 7. ROOM CREATION, JOINING & DAILY SOLO
 // ==========================================
 els.createBtn.addEventListener("click", async () => {
   const name = els.playerName.value.trim();
@@ -497,61 +361,52 @@ els.createBtn.addEventListener("click", async () => {
   const theme = els.roomTheme.value.trim();
 
   if (!name) return showError("Please enter your name.");
+  await ensureAnonymousAuth();
 
-  const prevText = els.createBtn.textContent;
-  setAuthButtonsEnabled(false);
-  els.createBtn.textContent = "Creating...";
-  showError("");
+  localStorage.setItem("wg_playerName", name);
+  state.playerName = name;
+  state.isSolo = false;
+
+  const code = generateRoomCode();
+  const roomData = {
+    rows,
+    cols,
+    mode,
+    theme,
+    turnTimerSec,
+    roundEndsAt: mode === "speed" ? Date.now() + 120000 : null,
+    turnStartedAt: Date.now(),
+    grid: makeEmptyGrid(rows, cols),
+    bonusMap: generateBonusMap(rows, cols, false),
+    players: {
+      [state.playerId]: {
+        name,
+        score: 0,
+        streak: 0,
+        misses: 0,
+        combos: 0,
+        longestWord: "",
+        blocksLeft: 1,
+        swapsLeft: 1,
+        joinedAt: Date.now()
+      }
+    },
+    turnOrder: [state.playerId],
+    currentTurnIndex: 0,
+    lastMove: null,
+    history: [],
+    statusMessage: `${name} created a ${rows}×${cols} ${mode === "speed" ? "Speed" : "Classic"} room!`,
+    filledCount: 0,
+    gameOver: false,
+    reaction: null
+  };
 
   try {
-    await ensureAnonymousAuth();
-
-    localStorage.setItem("wg_playerName", name);
-    state.playerName = name;
-    state.isSolo = false;
-
-    const code = generateRoomCode();
-    const roomData = {
-      rows,
-      cols,
-      mode,
-      theme,
-      turnTimerSec,
-      roundEndsAt: mode === "speed" ? Date.now() + 120000 : null,
-      turnStartedAt: Date.now(),
-      grid: makeEmptyGrid(rows, cols),
-      bonusMap: generateBonusMap(rows, cols, false),
-      players: {
-        [state.playerId]: {
-          name,
-          score: 0,
-          streak: 0,
-          misses: 0,
-          combos: 0,
-          longestWord: "",
-          blocksLeft: 1,
-          swapsLeft: 1,
-          joinedAt: Date.now()
-        }
-      },
-      turnOrder: [state.playerId],
-      currentTurnIndex: 0,
-      lastMove: null,
-      history: [],
-      statusMessage: `${name} created a ${rows}×${cols} ${mode === "speed" ? "Speed" : "Classic"} room!`,
-      filledCount: 0,
-      gameOver: false,
-      reaction: null
-    };
-
     await set(ref(db, `rooms/${code}`), roomData);
     joinRoomListener(code);
   } catch (err) {
-    console.error("Create room failed:", err);
-    showError(err?.message || "Firebase error: Check Anonymous Auth, Authorized domains, and RTDB rules.");
-  } finally {
-    setAuthButtonsEnabled(true);
-    els.createBtn.textContent = prevText;
+    showError("Firebase error: Check your database rules and config.");
+    console.error(err);
   }
 });
 
@@ -597,24 +452,15 @@ els.joinBtn.addEventListener("click", async () => {
 
   if (!name) return showError("Please enter your name.");
   if (!code) return showError("Please enter a room code.");
+  await ensureAnonymousAuth();
 
-  const prevText = els.joinBtn.textContent;
-  setAuthButtonsEnabled(false);
-  els.joinBtn.textContent = "Joining...";
-  showError("");
+  localStorage.setItem("wg_playerName", name);
+  state.playerName = name;
+  state.isSolo = false;
 
   try {
-    await ensureAnonymousAuth();
-
-    localStorage.setItem("wg_playerName", name);
-    state.playerName = name;
-    state.isSolo = false;
-
     const snapshot = await get(ref(db, `rooms/${code}`));
-    if (!snapshot.exists()) {
-      showError("Room not found.");
-      return;
-    }
+    if (!snapshot.exists()) return showError("Room not found.");
 
     const data = snapshot.val();
     const updates = {};
@@ -639,11 +485,8 @@ els.joinBtn.addEventListener("click", async () => {
 
     joinRoomListener(code);
   } catch (err) {
-    console.error("Join room failed:", err);
-    showError(err?.message || "Could not join room.");
-  } finally {
-    setAuthButtonsEnabled(true);
-    els.joinBtn.textContent = prevText;
+    showError("Could not join room.");
+    console.error(err);
   }
 });
 
@@ -690,7 +533,7 @@ els.copyCodeBtn.addEventListener("click", () => {
 });
 
 // ==========================================
-// 9. TIMER MANAGEMENT
+// 8. TIMER MANAGEMENT
 // ==========================================
 function updateTimerLoop() {
   clearInterval(state.timerInterval);
@@ -736,7 +579,7 @@ function updateTimerLoop() {
 }
 
 // ==========================================
-// 10. POWER-UPS & REACTIONS
+// 9. POWER-UPS & REACTIONS
 // ==========================================
 els.blockBtn.addEventListener("click", () => {
   state.powerupMode = state.powerupMode === "block" ? null : "block";
@@ -764,7 +607,7 @@ els.emojiBar.querySelectorAll(".emoji-btn").forEach((btn) => {
 });
 
 // ==========================================
-// 11. RENDERING
+// 10. RENDERING
 // ==========================================
 function renderGame() {
   const data = state.roomData;
@@ -777,6 +620,7 @@ function renderGame() {
   const currentPlayerName = data.players?.[currentPlayerId]?.name || "Player";
   const me = data.players?.[state.playerId] || { blocksLeft: 0, swapsLeft: 0 };
 
+  // Theme badge
   if (data.theme) {
     els.themeBadge.textContent = `Theme: ${data.theme} (2× bonus if matching)`;
     els.themeBadge.classList.remove("hidden");
@@ -784,6 +628,7 @@ function renderGame() {
     els.themeBadge.classList.add("hidden");
   }
 
+  // Turn banner
   if (data.gameOver) {
     els.turnBanner.textContent = "Game Over!";
     els.turnBanner.classList.remove("waiting");
@@ -802,6 +647,7 @@ function renderGame() {
     els.turnBanner.classList.add("waiting");
   }
 
+  // Power-ups state
   els.blockCount.textContent = me.blocksLeft ?? 0;
   els.swapCount.textContent = me.swapsLeft ?? 0;
   els.blockBtn.disabled = !isMyTurn || (me.blocksLeft ?? 0) <= 0;
@@ -809,6 +655,7 @@ function renderGame() {
   els.blockBtn.classList.toggle("active", state.powerupMode === "block");
   els.swapBtn.classList.toggle("active", state.powerupMode === "swap");
 
+  // Scoreboard
   els.scoreboard.innerHTML = "";
   turnOrder.forEach((pid) => {
     const p = data.players?.[pid];
@@ -823,6 +670,7 @@ function renderGame() {
 
   els.statusBar.textContent = data.statusMessage || "";
 
+  // Grid
   els.board.style.gridTemplateColumns = `repeat(${data.cols}, minmax(28px, 1fr))`;
   els.board.innerHTML = "";
 
@@ -861,6 +709,7 @@ function renderGame() {
       cell.addEventListener("click", async () => {
         if (!isMyTurn || state.isSubmitting || val === "#") return;
 
+        // Block power-up
         if (state.powerupMode === "block") {
           if (val) return;
           sfx.drop();
@@ -883,6 +732,7 @@ function renderGame() {
           return;
         }
 
+        // Swap power-up
         if (state.powerupMode === "swap") {
           if (!val) return;
           state.selectedCell = { r, c, isSwap: true };
@@ -907,6 +757,7 @@ function renderGame() {
     }
   }
 
+  // Word History
   const hist = data.history || [];
   if (hist.length === 0) {
     els.wordHistory.innerHTML = `<div class="muted">No words formed yet.</div>`;
@@ -920,8 +771,8 @@ function renderGame() {
         els.defWord.textContent = item.word;
         els.defBody.textContent = "Loading definition...";
         els.defModal.classList.remove("hidden");
-        const checked = await checkWord(item.word);
-        els.defBody.textContent = checked.valid ? checked.def : "Definition unavailable right now.";
+        const def = await fetchWordDef(item.word);
+        els.defBody.textContent = def || "Definition unavailable right now.";
       });
       els.wordHistory.appendChild(pill);
     });
@@ -932,12 +783,14 @@ function renderGame() {
     els.letterBar.classList.add("hidden");
   }
 
+  // Game Over & Awards
   if (data.gameOver) {
     const list = turnOrder.map((pid) => ({ pid, ...data.players[pid] })).filter((p) => p.name);
     list.sort((a, b) => b.score - a.score);
     const winner = list[0];
     els.winnerText.textContent = winner ? `Winner: ${winner.name} (${winner.score} pts)!` : "Game Over!";
 
+    // Save local stats once
     const s = loadStats();
     const myData = data.players?.[state.playerId];
     if (myData && myData.score > s.best) s.best = myData.score;
@@ -948,6 +801,7 @@ function renderGame() {
     }
     saveStats(s);
 
+    // Fun end-of-game titles
     const longest = [...list].sort((a, b) => (b.longestWord?.length || 0) - (a.longestWord?.length || 0))[0];
     const comboKing = [...list].sort((a, b) => (b.combos || 0) - (a.combos || 0))[0];
     const dumper = [...list].sort((a, b) => (b.misses || 0) - (a.misses || 0))[0];
@@ -972,7 +826,7 @@ els.defModal.addEventListener("click", (e) => {
 });
 
 // ==========================================
-// 12. SUBMITTING A LETTER
+// 11. SUBMITTING A LETTER
 // ==========================================
 els.cancelLetterBtn.addEventListener("click", () => {
   state.selectedCell = null;
@@ -1008,53 +862,50 @@ els.confirmLetterBtn.addEventListener("click", async () => {
   const validWords = [];
 
   for (const word of candidates) {
-    const check = await checkWord(word);
-    if (check.valid) validWords.push(word);
+    const def = await fetchWordDef(word);
+    if (def) validWords.push(word);
   }
 
   let pointsEarned = 0;
   let bonusNote = "";
-  const isCombo = validWords.length >= 2;
+  let isCombo = validWords.length >= 2;
   const bonusType = data.bonusMap?.[key] || "";
-  const themeClean = (data.theme || "").trim().toUpperCase();
 
   if (validWords.length > 0) {
     pointsEarned = validWords.reduce((sum, w) => sum + scoreForWordLength(w.length), 0);
 
-    if (themeClean && validWords.some((w) => w.includes(themeClean) || themeClean.includes(w))) {
-      pointsEarned *= 2;
-      bonusNote += " [Theme 2×!]";
-    }
-
+    // Bonus tile
     if (bonusType === "2W") {
       pointsEarned *= 2;
-      bonusNote += " [2×W!]";
+      bonusNote = " [2×W!]";
     } else if (bonusType === "3L") {
       pointsEarned += 2;
-      bonusNote += " [3×L +2!]";
+      bonusNote = " [3×L +2!]";
     } else if (bonusType === "MYS") {
       if (Math.random() > 0.35) {
         pointsEarned *= 2;
-        bonusNote += " [Mystery: 2×!]";
+        bonusNote = " [Mystery: 2×!]";
       } else {
         pointsEarned += 3;
-        bonusNote += " [Mystery: +3!]";
+        bonusNote = " [Mystery: +3!]";
       }
     }
 
+    // Streak & Combo
     const newStreak = (me.streak || 0) + 1;
     if (newStreak >= 2) {
       pointsEarned += 2;
-      bonusNote += " [Streak +2!]";
+      bonusNote += ` [Streak +2!]`;
     }
     if (isCombo) {
       pointsEarned += 4;
-      bonusNote += " [COMBO +4!]";
+      bonusNote += ` [COMBO +4!]`;
       sfx.combo();
     } else {
       sfx.winWord();
     }
   } else {
+    // +1 build-up point if adjacent to another tile
     if (hasAdjacentLetter(data.grid || {}, data.rows, data.cols, r, c)) {
       pointsEarned = 1;
       bonusNote = " (build-up +1)";
