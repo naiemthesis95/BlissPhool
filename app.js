@@ -115,7 +115,8 @@ const state = {
   lastReactionSeen: 0,
   statsCounted: false,
   lastMissedMove: null,
-  boardSignature: ""
+  boardSignature: "",
+  chatSignature: ""
 };
 
 const els = {
@@ -134,6 +135,7 @@ const els = {
   lobbyError: document.getElementById("lobby-error"),
   displayRoomCode: document.getElementById("display-room-code"),
   copyCodeBtn: document.getElementById("copy-code-btn"),
+  pauseEmojiBtn: document.getElementById("pause-emoji-btn"),
   leaveBtn: document.getElementById("leave-room-btn"),
   themeBadge: document.getElementById("theme-badge"),
   turnBanner: document.getElementById("turn-banner"),
@@ -162,6 +164,9 @@ const els = {
   winnerText: document.getElementById("winner-text"),
   awardsList: document.getElementById("awards-list"),
   restartBtn: document.getElementById("restart-btn"),
+  chatMessages: document.getElementById("chat-messages"),
+  chatForm: document.getElementById("chat-form"),
+  chatInput: document.getElementById("chat-input"),
   defModal: document.getElementById("def-modal"),
   defWord: document.getElementById("def-word"),
   defBody: document.getElementById("def-body"),
@@ -306,7 +311,6 @@ const CORE_TWO_LETTER_DEFS = {
   WE: "Used by a speaker to refer to themselves and others."
 };
 
-// High-frequency common words to avoid API misses/lag on grid plays
 const COMMON_WORDS = new Set([
   "CAT","DOG","BAT","RAT","HAT","MAT","SAT","FAT","CAR","BAR","JAR","TAR","EAR","FAR","WAR",
   "SUN","RUN","FUN","BUN","PAN","MAN","CAN","FAN","VAN","RAN","PEN","TEN","HEN","MEN","DEN",
@@ -324,7 +328,7 @@ const COMMON_WORDS = new Set([
   "MARK","STAR","WARM","FARM","HARM","CARD","HARD","YARD","HAND","LAND","SAND","BAND","SEND",
   "BEND","LEND","MEND","TEND","BEST","REST","WEST","TEST","NEST","PEST","FAST","LAST","PAST",
   "CAST","MAST","GOLD","COLD","HOLD","FOLD","SOLD","TOLD","BOLD","SHIP","CHIP","TRIP","SKIP",
-  "SLIP","FLIP","GRIP","STOP","DROP","SHOP","PROP","PLOP","STAR","PLAY","STAY","GRAY","SPRAY",
+  "SLIP","FLIP","GRIP","STOP","DROP","SHOP","PROP","PLOP","PLAY","STAY","GRAY","SPRAY",
   "PLAN","SCAN","SPAN","CLAN","SLAP","CLAP","TRAP","WRAP","SNAP","SWIM","SLIM","GRIM","TRIM"
 ]);
 
@@ -386,7 +390,7 @@ async function checkWord(word) {
 }
 
 // ==========================================
-// 7. HELPERS & WORD EXTRACTION
+// 7. HELPERS & FULL-LINE WORD EXTRACTION
 // ==========================================
 function generateRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -435,6 +439,11 @@ function generateBonusMap(rows, cols, seeded = false) {
   return map;
 }
 
+/**
+ * Scans the entire row r (left-to-right) and entire column c (top-to-bottom),
+ * splitting on empty cells or '#' blocks, and collects all 2+ letter words
+ * (including substrings so longer/embedded words are never missed).
+ */
 function getWordsAtCell(grid, rows, cols, r, c) {
   const getChar = (row, col) => {
     const v = grid[`${row}_${col}`] || "";
@@ -444,31 +453,45 @@ function getWordsAtCell(grid, rows, cols, r, c) {
   const candidates = [];
   const seen = new Set();
 
-  let startC = c;
-  while (startC > 0 && getChar(r, startC - 1)) startC--;
-  let endC = c;
-  while (endC < cols - 1 && getChar(r, endC + 1)) endC++;
-  if (endC - startC + 1 >= 2) {
-    let word = "";
-    for (let col = startC; col <= endC; col++) word += getChar(r, col);
-    if (!seen.has(word)) {
-      seen.add(word);
-      candidates.push(word);
+  const collectFromLine = (chars) => {
+    const segments = [];
+    let cur = "";
+    for (const ch of chars) {
+      if (ch) {
+        cur += ch;
+      } else if (cur.length >= 2) {
+        segments.push(cur);
+        cur = "";
+      } else {
+        cur = "";
+      }
     }
-  }
+    if (cur.length >= 2) segments.push(cur);
 
-  let startR = r;
-  while (startR > 0 && getChar(startR - 1, c)) startR--;
-  let endR = r;
-  while (endR < rows - 1 && getChar(endR + 1, c)) endR++;
-  if (endR - startR + 1 >= 2) {
-    let word = "";
-    for (let row = startR; row <= endR; row++) word += getChar(row, c);
-    if (!seen.has(word)) {
-      seen.add(word);
-      candidates.push(word);
+    for (const seg of segments) {
+      if (!seen.has(seg)) {
+        seen.add(seg);
+        candidates.push(seg);
+      }
+      for (let i = 0; i < seg.length; i++) {
+        for (let len = 2; i + len <= seg.length; len++) {
+          const sub = seg.slice(i, i + len);
+          if (!seen.has(sub)) {
+            seen.add(sub);
+            candidates.push(sub);
+          }
+        }
+      }
     }
-  }
+  };
+
+  const rowChars = [];
+  for (let col = 0; col < cols; col++) rowChars.push(getChar(r, col));
+  collectFromLine(rowChars);
+
+  const colChars = [];
+  for (let row = 0; row < rows; row++) colChars.push(getChar(row, c));
+  collectFromLine(colChars);
 
   return candidates;
 }
@@ -561,7 +584,10 @@ els.createBtn?.addEventListener("click", async () => {
       currentTurnIndex: 0,
       lastMove: null,
       history: [],
+      chat: [],
       pendingSuggestion: null,
+      paused: false,
+      pausedRemainingMs: null,
       statusMessage: `${name} created a ${rows}×${cols} ${mode === "speed" ? "Speed" : "Classic"} room!`,
       filledCount: 0,
       gameOver: false,
@@ -606,12 +632,15 @@ els.dailyBtn?.addEventListener("click", () => {
     currentTurnIndex: 0,
     lastMove: null,
     history: [],
+    chat: [],
     pendingSuggestion: null,
+    paused: false,
     statusMessage: "Solo Daily Challenge: same bonus grid for everyone today!",
     filledCount: 0,
     gameOver: false
   };
   state.boardSignature = "";
+  state.chatSignature = "";
   showError("");
   switchScreen(els.gameScreen);
   renderGame();
@@ -678,6 +707,7 @@ function joinRoomListener(code) {
   state.roomCode = code;
   state.roomRef = ref(db, `rooms/${code}`);
   state.boardSignature = "";
+  state.chatSignature = "";
   if (els.displayRoomCode) els.displayRoomCode.textContent = code;
   showError("");
   switchScreen(els.gameScreen);
@@ -707,6 +737,7 @@ function leaveRoom() {
   state.powerupMode = null;
   state.lastMissedMove = null;
   state.boardSignature = "";
+  state.chatSignature = "";
   state.isSolo = false;
   els.letterBar?.classList.add("hidden");
   switchScreen(els.lobbyScreen);
@@ -725,11 +756,11 @@ els.copyCodeBtn?.addEventListener("click", () => {
 function syncTimerLoop(data, turnOrder) {
   const isSpeed = data.mode === "speed";
   const hasTurnTimer = !isSpeed && Number(data.turnTimerSec) > 0;
-  if (!data || data.gameOver || (!isSpeed && !hasTurnTimer)) {
+  if (!data || data.gameOver || data.paused || (!isSpeed && !hasTurnTimer)) {
     clearInterval(state.timerInterval);
     state.timerInterval = null;
     state.timerKey = "";
-    els.timerBadge?.classList.add("hidden");
+    if (!data.paused) els.timerBadge?.classList.add("hidden");
     return;
   }
 
@@ -776,8 +807,43 @@ function syncTimerLoop(data, turnOrder) {
 }
 
 // ==========================================
-// 10. POWER-UPS, SUGGESTIONS & REACTIONS
+// 10. PAUSE, POWER-UPS, SUGGESTIONS & CHAT
 // ==========================================
+els.pauseEmojiBtn?.addEventListener("click", async () => {
+  if (!state.roomData) return;
+  const nextPaused = !Boolean(state.roomData.paused);
+
+  if (state.isSolo || !state.roomRef) {
+    state.roomData.paused = nextPaused;
+    state.roomData.statusMessage = nextPaused ? "Game paused ⏸️" : "Game resumed ▶️";
+    spawnEmoji(nextPaused ? "⏸️" : "▶️");
+    renderGame();
+    return;
+  }
+
+  const updates = {
+    paused: nextPaused,
+    reaction: { emoji: nextPaused ? "⏸️" : "▶️", ts: Date.now() },
+    statusMessage: nextPaused
+      ? `${state.playerName} paused the game ⏸️`
+      : `${state.playerName} resumed the game ▶️`
+  };
+
+  if (state.roomData.mode === "speed") {
+    if (nextPaused && state.roomData.roundEndsAt) {
+      updates.pausedRemainingMs = Math.max(0, state.roomData.roundEndsAt - Date.now());
+    } else if (!nextPaused && state.roomData.pausedRemainingMs) {
+      updates.roundEndsAt = Date.now() + state.roomData.pausedRemainingMs;
+      updates.pausedRemainingMs = null;
+    }
+  }
+  if (!nextPaused) {
+    updates.turnStartedAt = Date.now();
+  }
+
+  await update(state.roomRef, updates).catch(() => {});
+});
+
 els.blockBtn?.addEventListener("click", () => {
   state.powerupMode = state.powerupMode === "block" ? null : "block";
   state.selectedCell = null;
@@ -875,6 +941,51 @@ els.emojiBar?.querySelectorAll(".emoji-btn").forEach((btn) => {
   });
 });
 
+els.chatForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.roomData) return;
+  const text = els.chatInput?.value.trim() || "";
+  if (!text) return;
+
+  const entry = { by: state.playerName || "Player", text, ts: Date.now() };
+  const nextChat = [...(state.roomData.chat || []), entry].slice(-60);
+  if (els.chatInput) els.chatInput.value = "";
+
+  if (state.isSolo || !state.roomRef) {
+    state.roomData.chat = nextChat;
+    renderChat(nextChat);
+    return;
+  }
+
+  await update(state.roomRef, { chat: nextChat }).catch(() => {});
+});
+
+function renderChat(chatList) {
+  if (!els.chatMessages) return;
+  const list = Array.isArray(chatList) ? chatList : [];
+  const sig = JSON.stringify(list);
+  if (sig === state.chatSignature) return;
+  state.chatSignature = sig;
+
+  if (list.length === 0) {
+    els.chatMessages.innerHTML = `<div class="muted">No messages yet.</div>`;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  list.forEach((m) => {
+    const row = document.createElement("div");
+    row.className = "chat-msg";
+    const strong = document.createElement("strong");
+    strong.textContent = `${m.by || "Player"}:`;
+    row.appendChild(strong);
+    row.appendChild(document.createTextNode(m.text || ""));
+    frag.appendChild(row);
+  });
+  els.chatMessages.replaceChildren(frag);
+  els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+}
+
 // ==========================================
 // 11. RENDERING (CACHED BOARD REBUILD)
 // ==========================================
@@ -886,9 +997,15 @@ function renderGame() {
   const safeIdx = turnOrder.length > 0 ? (data.currentTurnIndex || 0) % turnOrder.length : 0;
   const currentPlayerId = turnOrder[safeIdx];
   const isSpeed = data.mode === "speed";
-  const isMyTurn = (isSpeed || currentPlayerId === state.playerId) && !data.gameOver;
+  const isPaused = Boolean(data.paused);
+  const isMyTurn = !isPaused && (isSpeed || currentPlayerId === state.playerId) && !data.gameOver;
   const currentPlayerName = data.players?.[currentPlayerId]?.name || "Player";
   const me = data.players?.[state.playerId] || { blocksLeft: 0, swapsLeft: 0 };
+
+  if (els.pauseEmojiBtn) {
+    els.pauseEmojiBtn.textContent = isPaused ? "▶️" : "⏸️";
+    els.pauseEmojiBtn.classList.toggle("paused-active", isPaused);
+  }
 
   if (els.themeBadge) {
     if (data.theme) {
@@ -900,19 +1017,20 @@ function renderGame() {
   }
 
   if (els.turnBanner) {
+    els.turnBanner.classList.remove("waiting", "paused");
     if (data.gameOver) {
       els.turnBanner.textContent = "Game Over!";
-      els.turnBanner.classList.remove("waiting");
+    } else if (isPaused) {
+      els.turnBanner.textContent = "Game Paused ⏸️";
+      els.turnBanner.classList.add("paused");
     } else if (isSpeed) {
       els.turnBanner.textContent = "Speed Round! Play anywhere!";
-      els.turnBanner.classList.remove("waiting");
     } else if (isMyTurn) {
       els.turnBanner.textContent = state.powerupMode === "block"
         ? "Tap an empty tile to LOCK 🔒"
         : state.powerupMode === "swap"
         ? "Tap a filled letter to SWAP 🔄"
         : "Your Turn! Pick an empty tile.";
-      els.turnBanner.classList.remove("waiting");
     } else {
       els.turnBanner.textContent = `${currentPlayerName}'s turn...`;
       els.turnBanner.classList.add("waiting");
@@ -956,7 +1074,7 @@ function renderGame() {
       if (!p) return;
       const chip = document.createElement("div");
       chip.className = "player-chip";
-      if (!isSpeed && pid === currentPlayerId && !data.gameOver) chip.classList.add("active-turn");
+      if (!isSpeed && !isPaused && pid === currentPlayerId && !data.gameOver) chip.classList.add("active-turn");
       const streakTxt = p.streak >= 2 ? ` 🔥${p.streak}` : "";
       chip.innerHTML = `<span>${p.name}${pid === state.playerId ? " (You)" : ""}${streakTxt}</span><span class="score">${p.score} pts</span>`;
       els.scoreboard.appendChild(chip);
@@ -1086,6 +1204,8 @@ function renderGame() {
     }
   }
 
+  renderChat(data.chat || []);
+
   if (!isMyTurn) {
     state.selectedCell = null;
     els.letterBar?.classList.add("hidden");
@@ -1135,7 +1255,7 @@ els.defModal?.addEventListener("click", (e) => {
 });
 
 // ==========================================
-// 12. SUBMITTING A LETTER (PARALLEL CHECKS)
+// 12. SUBMITTING A LETTER (FULL-LINE SCAN)
 // ==========================================
 els.cancelLetterBtn?.addEventListener("click", () => {
   state.selectedCell = null;
@@ -1149,7 +1269,7 @@ els.letterInput?.addEventListener("keyup", (e) => {
 });
 
 els.confirmLetterBtn?.addEventListener("click", async () => {
-  if (!state.selectedCell || !state.roomData || state.isSubmitting) return;
+  if (!state.selectedCell || !state.roomData || state.isSubmitting || state.roomData.paused) return;
 
   const letter = els.letterInput?.value.trim().toUpperCase() || "";
   if (!/^[A-Z]$/.test(letter)) {
@@ -1159,7 +1279,7 @@ els.confirmLetterBtn?.addEventListener("click", async () => {
 
   state.isSubmitting = true;
   sfx.drop();
-  if (els.statusBar) els.statusBar.textContent = "Checking words...";
+  if (els.statusBar) els.statusBar.textContent = "Scanning row & column...";
 
   const { r, c, isSwap } = state.selectedCell;
   const key = `${r}_${c}`;
@@ -1300,6 +1420,7 @@ els.restartBtn?.addEventListener("click", async () => {
     state.roomData.lastMove = null;
     state.roomData.history = [];
     state.roomData.pendingSuggestion = null;
+    state.roomData.paused = false;
     state.roomData.gameOver = false;
     state.roomData.players[state.playerId] = {
       ...state.roomData.players[state.playerId],
@@ -1318,6 +1439,8 @@ els.restartBtn?.addEventListener("click", async () => {
     lastMove: null,
     history: [],
     pendingSuggestion: null,
+    paused: false,
+    pausedRemainingMs: null,
     currentTurnIndex: 0,
     turnStartedAt: Date.now(),
     roundEndsAt: state.roomData.mode === "speed" ? Date.now() + 120000 : null,
