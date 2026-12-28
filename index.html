@@ -37,11 +37,11 @@
         <div class="grid-size-row">
           <div class="form-group">
             <label for="grid-rows">Rows (X)</label>
-            <input type="number" id="grid-rows" min="4" max="12" value="6" />
+            <input type="number" id="grid-rows" min="4" max="12" value="8" />
           </div>
           <div class="form-group">
             <label for="grid-cols">Cols (Y)</label>
-            <input type="number" id="grid-cols" min="4" max="12" value="6" />
+            <input type="number" id="grid-cols" min="4" max="12" value="8" />
           </div>
         </div>
 
@@ -50,15 +50,15 @@
             <label for="game-mode">Mode</label>
             <select id="game-mode">
               <option value="classic">Classic Turns</option>
-              <option value="speed">Speed Round (2 min)</option>
+              <option value="speed">Speed Round (5 min)</option>
             </select>
           </div>
           <div class="form-group">
             <label for="turn-timer">Turn Timer</label>
             <select id="turn-timer">
               <option value="0">Off</option>
-              <option value="15">15 sec</option>
-              <option value="30" selected>30 sec</option>
+              <option value="30">30 sec</option>
+              <option value="60" selected>60 sec</option>
             </select>
           </div>
         </div>
@@ -90,6 +90,7 @@
           <button id="copy-code-btn" class="icon-btn" type="button" title="Copy code">📋</button>
         </div>
         <div class="header-actions">
+          <button id="pause-emoji-btn" class="icon-btn" type="button" title="Pause / Resume game">⏸️</button>
           <button id="sound-toggle-game" class="icon-btn" type="button" title="Toggle Sound">🔊</button>
           <button id="leave-room-btn" class="btn small danger" type="button">Leave</button>
         </div>
@@ -120,6 +121,9 @@
           <button class="emoji-btn" type="button" data-emoji="🔥">🔥</button>
           <button class="emoji-btn" type="button" data-emoji="😱">😱</button>
           <button class="emoji-btn" type="button" data-emoji="👏">👏</button>
+          <button class="emoji-btn" type="button" data-emoji="❤️">❤️</button>
+          <button class="emoji-btn" type="button" data-emoji="🤗">🤗</button>
+          <button class="emoji-btn" type="button" data-emoji="🎉">🎉</button>
         </div>
       </div>
 
@@ -167,6 +171,18 @@
         <div id="awards-list" class="awards-list"></div>
         <button id="restart-btn" class="btn primary" type="button" style="margin-top: 10px;">Play Again</button>
       </div>
+
+      <!-- Bottom Room Chat -->
+      <div class="chat-card">
+        <div class="history-title">Room Chat</div>
+        <div id="chat-messages" class="chat-messages">
+          <div class="muted">No messages yet.</div>
+        </div>
+        <form id="chat-form" class="chat-form">
+          <input type="text" id="chat-input" maxlength="160" placeholder="Say something..." autocomplete="off" />
+          <button id="chat-send-btn" class="btn primary small" type="submit">Send</button>
+        </form>
+      </div>
     </section>
 
     <!-- Word Definition Modal -->
@@ -183,4 +199,5 @@
 
   <script type="module" src="app.js"></script>
 </body>
+  
 </html>
