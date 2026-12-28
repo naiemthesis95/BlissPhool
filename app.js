@@ -16,7 +16,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ==========================================
-// 1. YOUR FIREBASE CONFIG (UNCHANGED)
+// 1. YOUR FIREBASE CONFIG
 // ==========================================
 const firebaseConfig = {
   apiKey: "AIzaSyBL-NmuayBffK6FdIE5IuRk9F3UXj_aqvI",
@@ -66,10 +66,6 @@ const sfx = {
     setTimeout(() => playTone(784, 0.2), 180);
     vibrate([20, 40, 20]);
   },
-  combo: () => {
-    [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => playTone(f, 0.14), i * 70));
-    vibrate([30, 30, 50]);
-  },
   miss: () => { playTone(160, 0.22, "sawtooth", 0.05); vibrate(60); }
 };
 
@@ -91,14 +87,19 @@ function saveStats(stats) {
 
 function renderStats() {
   const s = loadStats();
-  document.getElementById("stat-wins").textContent = s.wins;
-  document.getElementById("stat-best").textContent = s.best;
-  document.getElementById("stat-longest").textContent = s.longest || "-";
+  const winsEl = document.getElementById("stat-wins");
+  const bestEl = document.getElementById("stat-best");
+  const longestEl = document.getElementById("stat-longest");
+  if (winsEl) winsEl.textContent = s.wins;
+  if (bestEl) bestEl.textContent = s.best;
+  if (longestEl) longestEl.textContent = s.longest || "-";
 }
 
 // ==========================================
 // 4. STATE & DOM ELEMENTS
 // ==========================================
+const SUGGEST_BONUS_POINTS = 2;
+
 const state = {
   playerId: null,
   playerName: localStorage.getItem("wg_playerName") || "",
@@ -108,10 +109,11 @@ const state = {
   roomData: null,
   isSubmitting: false,
   isSolo: false,
-  powerupMode: null, // "block" | "swap" | null
+  powerupMode: null,
   timerInterval: null,
   lastReactionSeen: 0,
-  lastTurnKey: ""
+  statsCounted: false,
+  lastMissedMove: null
 };
 
 const els = {
@@ -138,6 +140,11 @@ const els = {
   statusBar: document.getElementById("status-bar"),
   blockBtn: document.getElementById("powerup-block-btn"),
   swapBtn: document.getElementById("powerup-swap-btn"),
+  suggestBtn: document.getElementById("suggest-word-btn"),
+  suggestionPanel: document.getElementById("suggestion-panel"),
+  suggestionText: document.getElementById("suggestion-text"),
+  approveSuggestionBtn: document.getElementById("approve-suggestion-btn"),
+  rejectSuggestionBtn: document.getElementById("reject-suggestion-btn"),
   blockCount: document.getElementById("block-count"),
   swapCount: document.getElementById("swap-count"),
   emojiBar: document.getElementById("emoji-bar"),
@@ -145,7 +152,6 @@ const els = {
   board: document.getElementById("game-board"),
   letterBar: document.getElementById("letter-bar"),
   letterBarLabel: document.getElementById("letter-bar-label"),
-  selectedCellLabel: document.getElementById("selected-cell-label"),
   letterInput: document.getElementById("letter-input"),
   confirmLetterBtn: document.getElementById("confirm-letter-btn"),
   cancelLetterBtn: document.getElementById("cancel-letter-btn"),
@@ -162,18 +168,17 @@ const els = {
   soundGame: document.getElementById("sound-toggle-game")
 };
 
-els.playerName.value = state.playerName;
-els.createBtn.disabled = true;
-els.joinBtn.disabled = true;
+if (els.playerName) els.playerName.value = state.playerName;
 renderStats();
 
 function syncSoundIcons() {
   const icon = soundEnabled ? "🔊" : "🔇";
-  els.soundLobby.textContent = icon;
-  els.soundGame.textContent = icon;
+  if (els.soundLobby) els.soundLobby.textContent = icon;
+  if (els.soundGame) els.soundGame.textContent = icon;
 }
 syncSoundIcons();
 [els.soundLobby, els.soundGame].forEach((btn) => {
+  if (!btn) return;
   btn.addEventListener("click", () => {
     soundEnabled = !soundEnabled;
     localStorage.setItem("wg_sound", soundEnabled ? "on" : "off");
@@ -182,50 +187,157 @@ syncSoundIcons();
 });
 
 // ==========================================
-// 5. ANONYMOUS AUTHENTICATION (UNCHANGED)
+// 5. ANONYMOUS AUTHENTICATION (RESILIENT)
 // ==========================================
 let authReadyPromise = null;
+
+function setAuthButtonsEnabled(enabled) {
+  if (els.createBtn) els.createBtn.disabled = !enabled;
+  if (els.joinBtn) els.joinBtn.disabled = !enabled;
+}
+
+function showError(msg) {
+  if (els.lobbyError) els.lobbyError.textContent = msg;
+}
+
+setAuthButtonsEnabled(false);
 
 function ensureAnonymousAuth() {
   if (auth.currentUser) {
     state.playerId = auth.currentUser.uid;
+    setAuthButtonsEnabled(true);
     return Promise.resolve(auth.currentUser);
   }
-  if (!authReadyPromise) {
-    authReadyPromise = new Promise((resolve, reject) => {
-      const unsubscribe = onAuthStateChanged(auth, async (user) => {
+  if (authReadyPromise) return authReadyPromise;
+
+  authReadyPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      authReadyPromise = null;
+      reject(new Error("Auth timed out. Check Firebase Anonymous Auth & Authorized domains."));
+    }, 10000);
+
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (user) => {
+        if (settled) return;
         if (user) {
-          state.playerId = user.uid;
-          els.createBtn.disabled = false;
-          els.joinBtn.disabled = false;
+          settled = true;
+          clearTimeout(timeout);
           unsubscribe();
+          state.playerId = user.uid;
+          setAuthButtonsEnabled(true);
           resolve(user);
-        } else {
-          try {
-            const cred = await signInAnonymously(auth);
-            state.playerId = cred.user.uid;
-            els.createBtn.disabled = false;
-            els.joinBtn.disabled = false;
-            unsubscribe();
-            resolve(cred.user);
-          } catch (err) {
-            unsubscribe();
-            reject(err);
-          }
+          return;
         }
-      });
-    });
-  }
+        try {
+          const cred = await signInAnonymously(auth);
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          unsubscribe();
+          state.playerId = cred.user.uid;
+          setAuthButtonsEnabled(true);
+          resolve(cred.user);
+        } catch (err) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          unsubscribe();
+          authReadyPromise = null;
+          reject(err);
+        }
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        unsubscribe();
+        authReadyPromise = null;
+        reject(err);
+      }
+    );
+  });
+
   return authReadyPromise;
 }
 
-ensureAnonymousAuth().catch((err) => {
-  console.error("Anonymous auth failed:", err);
-  showError("Could not start anonymous session. Check Firebase Auth settings.");
-});
+showError("Connecting to Firebase...");
+ensureAnonymousAuth()
+  .then(() => showError(""))
+  .catch((err) => {
+    console.error("Anonymous auth failed:", err);
+    setAuthButtonsEnabled(true);
+    showError(err?.message || "Auth failed. Enable Anonymous sign-in in Firebase.");
+  });
 
 // ==========================================
-// 6. HELPERS
+// 6. STRICT DICTIONARY WORD VALIDATION
+// ==========================================
+const CORE_TWO_LETTER_DEFS = {
+  AM: "First-person singular present of 'be'.",
+  AN: "Indefinite article used before vowel sounds.",
+  AS: "Used to refer to the function, character, or comparison.",
+  AT: "Expressing location, time, or target.",
+  BE: "Exist, live, or occur.",
+  BY: "Identifying the agent, proximity, or means.",
+  DO: "Perform, execute, or act.",
+  GO: "Move from one place to another.",
+  HE: "Male person or animal previously mentioned.",
+  IF: "Introducing a condition or supposition.",
+  IN: "Expressing inclusion within limits or space.",
+  IS: "Third-person singular present of 'be'.",
+  IT: "Thing previously mentioned or currently under discussion.",
+  ME: "Objective case of 'I'.",
+  MY: "Belonging to or associated with the speaker.",
+  NO: "Negative response or denial.",
+  OF: "Expressing relationship, belonging, or composition.",
+  ON: "Physically in contact with and supported by a surface.",
+  OR: "Used to link alternatives.",
+  SO: "To such an extent; therefore.",
+  TO: "Expressing motion toward or infinitive marker.",
+  UP: "Toward a higher place or value.",
+  US: "Objective case of 'we'.",
+  WE: "Used by a speaker to refer to themselves and others."
+};
+
+const wordCache = new Map();
+
+async function checkWord(word) {
+  const clean = (word || "").trim().toUpperCase();
+  if (!/^[A-Z]{2,}$/.test(clean)) return { valid: false, def: "" };
+  if (wordCache.has(clean)) return wordCache.get(clean);
+
+  try {
+    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${clean.toLowerCase()}`);
+    if (res.ok) {
+      const json = await res.json();
+      const firstEntry = Array.isArray(json) ? json[0] : null;
+      const def = firstEntry?.meanings?.[0]?.definitions?.[0]?.definition?.trim() || "";
+      if (def) {
+        const entry = { valid: true, def };
+        wordCache.set(clean, entry);
+        return entry;
+      }
+    }
+  } catch {}
+
+  if (clean.length === 2 && Object.hasOwn(CORE_TWO_LETTER_DEFS, clean)) {
+    const entry = { valid: true, def: CORE_TWO_LETTER_DEFS[clean] };
+    wordCache.set(clean, entry);
+    return entry;
+  }
+
+  const fail = { valid: false, def: "" };
+  wordCache.set(clean, fail);
+  return fail;
+}
+
+// ==========================================
+// 7. HELPERS & FORWARD WORD EXTRACTION
 // ==========================================
 function generateRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -234,14 +346,10 @@ function generateRoomCode() {
   return code;
 }
 
-function showError(msg) {
-  els.lobbyError.textContent = msg;
-}
-
 function switchScreen(screen) {
-  els.lobbyScreen.classList.remove("active");
-  els.gameScreen.classList.remove("active");
-  screen.classList.add("active");
+  els.lobbyScreen?.classList.remove("active");
+  els.gameScreen?.classList.remove("active");
+  screen?.classList.add("active");
 }
 
 function makeEmptyGrid(rows, cols) {
@@ -278,46 +386,43 @@ function generateBonusMap(rows, cols, seeded = false) {
   return map;
 }
 
-async function fetchWordDef(word) {
-  if (word.length < 3) return null;
-  try {
-    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word.toLowerCase()}`);
-    if (!res.ok) return null;
-    const json = await res.json();
-    const def = json?.[0]?.meanings?.[0]?.definitions?.[0]?.definition || "Valid English word.";
-    return def;
-  } catch {
-    return null;
-  }
-}
-
+/**
+ * Only left-to-right (horizontal) and top-to-bottom (vertical)
+ * contiguous runs containing (r, c) with length >= 2.
+ */
 function getWordsAtCell(grid, rows, cols, r, c) {
   const getChar = (row, col) => {
     const v = grid[`${row}_${col}`] || "";
-    return v === "#" ? "" : v;
+    return v === "#" ? "" : v.toUpperCase();
   };
-  const candidates = [];
 
-  // Horizontal
+  const candidates = [];
+  const seen = new Set();
+
   let startC = c;
   while (startC > 0 && getChar(r, startC - 1)) startC--;
   let endC = c;
   while (endC < cols - 1 && getChar(r, endC + 1)) endC++;
-  if (endC - startC + 1 >= 3) {
+  if (endC - startC + 1 >= 2) {
     let word = "";
     for (let col = startC; col <= endC; col++) word += getChar(r, col);
-    candidates.push(word);
+    if (!seen.has(word)) {
+      seen.add(word);
+      candidates.push(word);
+    }
   }
 
-  // Vertical
   let startR = r;
   while (startR > 0 && getChar(startR - 1, c)) startR--;
   let endR = r;
   while (endR < rows - 1 && getChar(endR + 1, c)) endR++;
-  if (endR - startR + 1 >= 3) {
+  if (endR - startR + 1 >= 2) {
     let word = "";
     for (let row = startR; row <= endR; row++) word += getChar(row, c);
-    candidates.push(word);
+    if (!seen.has(word)) {
+      seen.add(word);
+      candidates.push(word);
+    }
   }
 
   return candidates;
@@ -334,6 +439,7 @@ function hasAdjacentLetter(grid, rows, cols, r, c) {
 }
 
 function scoreForWordLength(len) {
+  if (len === 2) return 2;
   if (len === 3) return 3;
   if (len === 4) return 6;
   if (len === 5) return 10;
@@ -341,6 +447,7 @@ function scoreForWordLength(len) {
 }
 
 function spawnEmoji(emoji) {
+  if (!els.reactionsLayer) return;
   const el = document.createElement("div");
   el.className = "float-emoji";
   el.textContent = emoji;
@@ -350,74 +457,84 @@ function spawnEmoji(emoji) {
 }
 
 // ==========================================
-// 7. ROOM CREATION, JOINING & DAILY SOLO
+// 8. ROOM CREATION, JOINING & DAILY SOLO
 // ==========================================
-els.createBtn.addEventListener("click", async () => {
-  const name = els.playerName.value.trim();
-  const rows = Math.max(4, Math.min(12, parseInt(els.gridRows.value, 10) || 6));
-  const cols = Math.max(4, Math.min(12, parseInt(els.gridCols.value, 10) || 6));
-  const mode = els.gameMode.value;
-  const turnTimerSec = parseInt(els.turnTimer.value, 10) || 0;
-  const theme = els.roomTheme.value.trim();
+els.createBtn?.addEventListener("click", async () => {
+  const name = els.playerName?.value.trim() || "";
+  const rows = Math.max(4, Math.min(12, parseInt(els.gridRows?.value, 10) || 6));
+  const cols = Math.max(4, Math.min(12, parseInt(els.gridCols?.value, 10) || 6));
+  const mode = els.gameMode?.value || "classic";
+  const turnTimerSec = parseInt(els.turnTimer?.value, 10) || 0;
+  const theme = els.roomTheme?.value.trim() || "";
 
   if (!name) return showError("Please enter your name.");
-  await ensureAnonymousAuth();
 
-  localStorage.setItem("wg_playerName", name);
-  state.playerName = name;
-  state.isSolo = false;
-
-  const code = generateRoomCode();
-  const roomData = {
-    rows,
-    cols,
-    mode,
-    theme,
-    turnTimerSec,
-    roundEndsAt: mode === "speed" ? Date.now() + 120000 : null,
-    turnStartedAt: Date.now(),
-    grid: makeEmptyGrid(rows, cols),
-    bonusMap: generateBonusMap(rows, cols, false),
-    players: {
-      [state.playerId]: {
-        name,
-        score: 0,
-        streak: 0,
-        misses: 0,
-        combos: 0,
-        longestWord: "",
-        blocksLeft: 1,
-        swapsLeft: 1,
-        joinedAt: Date.now()
-      }
-    },
-    turnOrder: [state.playerId],
-    currentTurnIndex: 0,
-    lastMove: null,
-    history: [],
-    statusMessage: `${name} created a ${rows}×${cols} ${mode === "speed" ? "Speed" : "Classic"} room!`,
-    filledCount: 0,
-    gameOver: false,
-    reaction: null
-  };
+  const prevText = els.createBtn.textContent;
+  setAuthButtonsEnabled(false);
+  els.createBtn.textContent = "Creating...";
+  showError("");
 
   try {
+    await ensureAnonymousAuth();
+
+    localStorage.setItem("wg_playerName", name);
+    state.playerName = name;
+    state.isSolo = false;
+
+    const code = generateRoomCode();
+    const roomData = {
+      rows,
+      cols,
+      mode,
+      theme,
+      turnTimerSec,
+      roundEndsAt: mode === "speed" ? Date.now() + 120000 : null,
+      turnStartedAt: Date.now(),
+      grid: makeEmptyGrid(rows, cols),
+      bonusMap: generateBonusMap(rows, cols, false),
+      players: {
+        [state.playerId]: {
+          name,
+          score: 0,
+          streak: 0,
+          misses: 0,
+          combos: 0,
+          longestWord: "",
+          blocksLeft: 1,
+          swapsLeft: 1,
+          joinedAt: Date.now()
+        }
+      },
+      turnOrder: [state.playerId],
+      currentTurnIndex: 0,
+      lastMove: null,
+      history: [],
+      pendingSuggestion: null,
+      statusMessage: `${name} created a ${rows}×${cols} ${mode === "speed" ? "Speed" : "Classic"} room!`,
+      filledCount: 0,
+      gameOver: false,
+      reaction: null
+    };
+
     await set(ref(db, `rooms/${code}`), roomData);
     joinRoomListener(code);
   } catch (err) {
-    showError("Firebase error: Check your database rules and config.");
-    console.error(err);
+    console.error("Create room failed:", err);
+    showError(err?.message || "Firebase error: Check Anonymous Auth, Authorized domains, and RTDB rules.");
+  } finally {
+    setAuthButtonsEnabled(true);
+    els.createBtn.textContent = prevText;
   }
 });
 
-els.dailyBtn.addEventListener("click", () => {
-  const name = els.playerName.value.trim() || "Solo Player";
+els.dailyBtn?.addEventListener("click", () => {
+  const name = els.playerName?.value.trim() || "Solo Player";
   localStorage.setItem("wg_playerName", name);
   state.playerName = name;
   state.isSolo = true;
   state.playerId = state.playerId || "solo";
   state.roomCode = "DAILY";
-  els.displayRoomCode.textContent = "DAILY";
+  if (els.displayRoomCode) els.displayRoomCode.textContent = "DAILY";
 
   const rows = 6, cols = 6;
   state.roomData = {
@@ -437,6 +554,7 @@ els.dailyBtn.addEventListener("click", () => {
     currentTurnIndex: 0,
     lastMove: null,
     history: [],
+    pendingSuggestion: null,
     statusMessage: "Solo Daily Challenge: same bonus grid for everyone today!",
     filledCount: 0,
     gameOver: false
@@ -446,21 +564,30 @@ els.dailyBtn.addEventListener("click", () => {
   renderGame();
 });
 
-els.joinBtn.addEventListener("click", async () => {
-  const name = els.playerName.value.trim();
-  const code = els.roomCodeInput.value.trim().toUpperCase();
+els.joinBtn?.addEventListener("click", async () => {
+  const name = els.playerName?.value.trim() || "";
+  const code = els.roomCodeInput?.value.trim().toUpperCase() || "";
 
   if (!name) return showError("Please enter your name.");
   if (!code) return showError("Please enter a room code.");
-  await ensureAnonymousAuth();
 
-  localStorage.setItem("wg_playerName", name);
-  state.playerName = name;
-  state.isSolo = false;
+  const prevText = els.joinBtn.textContent;
+  setAuthButtonsEnabled(false);
+  els.joinBtn.textContent = "Joining...";
+  showError("");
 
   try {
+    await ensureAnonymousAuth();
+
+    localStorage.setItem("wg_playerName", name);
+    state.playerName = name;
+    state.isSolo = false;
+
     const snapshot = await get(ref(db, `rooms/${code}`));
-    if (!snapshot.exists()) return showError("Room not found.");
+    if (!snapshot.exists()) {
+      showError("Room not found.");
+      return;
+    }
 
     const data = snapshot.val();
     const updates = {};
@@ -485,21 +612,23 @@ els.joinBtn.addEventListener("click", async () => {
 
     joinRoomListener(code);
   } catch (err) {
-    showError("Could not join room.");
-    console.error(err);
+    console.error("Join room failed:", err);
+    showError(err?.message || "Could not join room.");
+  } finally {
+    setAuthButtonsEnabled(true);
+    els.joinBtn.textContent = prevText;
   }
 });
 
 function joinRoomListener(code) {
   state.roomCode = code;
   state.roomRef = ref(db, `rooms/${code}`);
-  els.displayRoomCode.textContent = code;
+  if (els.displayRoomCode) els.displayRoomCode.textContent = code;
   showError("");
   switchScreen(els.gameScreen);
 
   onValue(state.roomRef, (snapshot) => {
     if (!snapshot.exists()) {
-      alert("Room was closed.");
       leaveRoom();
       return;
     }
@@ -520,26 +649,27 @@ function leaveRoom() {
   state.roomCode = null;
   state.selectedCell = null;
   state.powerupMode = null;
+  state.lastMissedMove = null;
   state.isSolo = false;
-  els.letterBar.classList.add("hidden");
+  els.letterBar?.classList.add("hidden");
   switchScreen(els.lobbyScreen);
 }
 
-els.leaveBtn.addEventListener("click", leaveRoom);
-els.copyCodeBtn.addEventListener("click", () => {
-  navigator.clipboard.writeText(state.roomCode);
+els.leaveBtn?.addEventListener("click", leaveRoom);
+els.copyCodeBtn?.addEventListener("click", () => {
+  navigator.clipboard?.writeText(state.roomCode || "");
   els.copyCodeBtn.textContent = "✅";
   setTimeout(() => (els.copyCodeBtn.textContent = "📋"), 1200);
 });
 
 // ==========================================
-// 8. TIMER MANAGEMENT
+// 9. TIMER MANAGEMENT
 // ==========================================
 function updateTimerLoop() {
   clearInterval(state.timerInterval);
   const data = state.roomData;
-  if (!data || data.gameOver) {
-    els.timerBadge.classList.add("hidden");
+  if (!data || data.gameOver || !els.timerBadge) {
+    els.timerBadge?.classList.add("hidden");
     return;
   }
 
@@ -579,23 +709,94 @@ function updateTimerLoop() {
 }
 
 // ==========================================
-// 9. POWER-UPS & REACTIONS
+// 10. POWER-UPS, SUGGESTIONS & REACTIONS
 // ==========================================
-els.blockBtn.addEventListener("click", () => {
+els.blockBtn?.addEventListener("click", () => {
   state.powerupMode = state.powerupMode === "block" ? null : "block";
   state.selectedCell = null;
-  els.letterBar.classList.add("hidden");
+  els.letterBar?.classList.add("hidden");
   renderGame();
 });
 
-els.swapBtn.addEventListener("click", () => {
+els.swapBtn?.addEventListener("click", () => {
   state.powerupMode = state.powerupMode === "swap" ? null : "swap";
   state.selectedCell = null;
-  els.letterBar.classList.add("hidden");
+  els.letterBar?.classList.add("hidden");
   renderGame();
 });
 
-els.emojiBar.querySelectorAll(".emoji-btn").forEach((btn) => {
+els.suggestBtn?.addEventListener("click", async () => {
+  if (state.isSolo || !state.roomRef || !state.roomData) {
+    if (els.statusBar) els.statusBar.textContent = "Word suggestions require a multiplayer room.";
+    return;
+  }
+  if (state.roomData.pendingSuggestion) {
+    if (els.statusBar) els.statusBar.textContent = "A word suggestion is already waiting for approval.";
+    return;
+  }
+
+  const defaultWord = state.lastMissedMove?.candidates?.[0] || "";
+  const raw = prompt("Suggest a missing 2+ letter word from your last move:", defaultWord);
+  const word = (raw || "").trim().toUpperCase();
+  if (!/^[A-Z]{2,}$/.test(word)) {
+    if (els.statusBar) els.statusBar.textContent = "Enter a valid 2+ letter word (A–Z).";
+    return;
+  }
+
+  const basePts = scoreForWordLength(word.length);
+  await update(state.roomRef, {
+    pendingSuggestion: {
+      word,
+      basePts,
+      bonusPts: SUGGEST_BONUS_POINTS,
+      byUid: state.playerId,
+      byName: state.playerName,
+      createdAt: Date.now()
+    },
+    statusMessage: `${state.playerName} suggested "${word}" for approval...`
+  });
+});
+
+els.approveSuggestionBtn?.addEventListener("click", async () => {
+  const sug = state.roomData?.pendingSuggestion;
+  if (!sug || !state.roomRef || sug.byUid === state.playerId) return;
+
+  const target = state.roomData.players?.[sug.byUid];
+  if (!target) return;
+
+  const totalAward = (sug.basePts || 2) + (sug.bonusPts || SUGGEST_BONUS_POINTS);
+  const nextHistory = [
+    ...(state.roomData.history || []),
+    { word: sug.word, pts: totalAward, by: `${sug.byName} (approved)` }
+  ];
+  const nextLongest = sug.word.length > (target.longestWord || "").length
+    ? sug.word
+    : (target.longestWord || "");
+
+  wordCache.set(sug.word, { valid: true, def: `Approved by ${state.playerName} in room.` });
+  sfx.winWord();
+
+  await update(state.roomRef, {
+    [`players/${sug.byUid}/score`]: (target.score || 0) + totalAward,
+    [`players/${sug.byUid}/streak`]: (target.streak || 0) + 1,
+    [`players/${sug.byUid}/longestWord`]: nextLongest,
+    history: nextHistory,
+    pendingSuggestion: null,
+    statusMessage: `${state.playerName} approved "${sug.word}"! ${sug.byName} gets +${totalAward} pts (${sug.basePts} + ${sug.bonusPts} bonus).`
+  });
+});
+
+els.rejectSuggestionBtn?.addEventListener("click", async () => {
+  const sug = state.roomData?.pendingSuggestion;
+  if (!sug || !state.roomRef || sug.byUid === state.playerId) return;
+
+  await update(state.roomRef, {
+    pendingSuggestion: null,
+    statusMessage: `${state.playerName} rejected "${sug.word}".`
+  });
+});
+
+els.emojiBar?.querySelectorAll(".emoji-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const emoji = btn.dataset.emoji;
     if (state.isSolo || !state.roomRef) {
@@ -607,7 +808,7 @@ els.emojiBar.querySelectorAll(".emoji-btn").forEach((btn) => {
 });
 
 // ==========================================
-// 10. RENDERING
+// 11. RENDERING
 // ==========================================
 function renderGame() {
   const data = state.roomData;
@@ -620,177 +821,203 @@ function renderGame() {
   const currentPlayerName = data.players?.[currentPlayerId]?.name || "Player";
   const me = data.players?.[state.playerId] || { blocksLeft: 0, swapsLeft: 0 };
 
-  // Theme badge
-  if (data.theme) {
-    els.themeBadge.textContent = `Theme: ${data.theme} (2× bonus if matching)`;
-    els.themeBadge.classList.remove("hidden");
-  } else {
-    els.themeBadge.classList.add("hidden");
-  }
-
-  // Turn banner
-  if (data.gameOver) {
-    els.turnBanner.textContent = "Game Over!";
-    els.turnBanner.classList.remove("waiting");
-  } else if (isSpeed) {
-    els.turnBanner.textContent = "Speed Round! Play anywhere!";
-    els.turnBanner.classList.remove("waiting");
-  } else if (isMyTurn) {
-    els.turnBanner.textContent = state.powerupMode === "block"
-      ? "Tap an empty tile to LOCK 🔒"
-      : state.powerupMode === "swap"
-      ? "Tap a filled letter to SWAP 🔄"
-      : "Your Turn! Pick an empty tile.";
-    els.turnBanner.classList.remove("waiting");
-  } else {
-    els.turnBanner.textContent = `${currentPlayerName}'s turn...`;
-    els.turnBanner.classList.add("waiting");
-  }
-
-  // Power-ups state
-  els.blockCount.textContent = me.blocksLeft ?? 0;
-  els.swapCount.textContent = me.swapsLeft ?? 0;
-  els.blockBtn.disabled = !isMyTurn || (me.blocksLeft ?? 0) <= 0;
-  els.swapBtn.disabled = !isMyTurn || (me.swapsLeft ?? 0) <= 0;
-  els.blockBtn.classList.toggle("active", state.powerupMode === "block");
-  els.swapBtn.classList.toggle("active", state.powerupMode === "swap");
-
-  // Scoreboard
-  els.scoreboard.innerHTML = "";
-  turnOrder.forEach((pid) => {
-    const p = data.players?.[pid];
-    if (!p) return;
-    const chip = document.createElement("div");
-    chip.className = "player-chip";
-    if (!isSpeed && pid === currentPlayerId && !data.gameOver) chip.classList.add("active-turn");
-    const streakTxt = p.streak >= 2 ? ` 🔥${p.streak}` : "";
-    chip.innerHTML = `<span>${p.name}${pid === state.playerId ? " (You)" : ""}${streakTxt}</span><span class="score">${p.score} pts</span>`;
-    els.scoreboard.appendChild(chip);
-  });
-
-  els.statusBar.textContent = data.statusMessage || "";
-
-  // Grid
-  els.board.style.gridTemplateColumns = `repeat(${data.cols}, minmax(28px, 1fr))`;
-  els.board.innerHTML = "";
-
-  for (let r = 0; r < data.rows; r++) {
-    for (let c = 0; c < data.cols; c++) {
-      const key = `${r}_${c}`;
-      const val = data.grid?.[key] || "";
-      const bonus = data.bonusMap?.[key] || "";
-      const cell = document.createElement("div");
-      cell.className = "cell";
-
-      if (val === "#") {
-        cell.classList.add("blocked");
-        cell.textContent = "🔒";
-      } else if (val) {
-        cell.textContent = val;
-        cell.classList.add("filled");
-        if (state.powerupMode === "swap" && isMyTurn) cell.classList.add("swappable");
-        if (data.lastMove && data.lastMove.r === r && data.lastMove.c === c) cell.classList.add("last-move");
-      } else {
-        if (bonus === "2W") {
-          cell.classList.add("bonus-2w");
-          cell.innerHTML = `<span class="bonus-tag">2×W</span>`;
-        } else if (bonus === "3L") {
-          cell.classList.add("bonus-3l");
-          cell.innerHTML = `<span class="bonus-tag">3×L</span>`;
-        } else if (bonus === "MYS") {
-          cell.classList.add("bonus-mys");
-          cell.innerHTML = `<span class="bonus-tag">?</span>`;
-        }
-        if (state.selectedCell && state.selectedCell.r === r && state.selectedCell.c === c) {
-          cell.classList.add("selected");
-        }
-      }
-
-      cell.addEventListener("click", async () => {
-        if (!isMyTurn || state.isSubmitting || val === "#") return;
-
-        // Block power-up
-        if (state.powerupMode === "block") {
-          if (val) return;
-          sfx.drop();
-          const updates = {
-            [`grid/${key}`]: "#",
-            [`players/${state.playerId}/blocksLeft`]: (me.blocksLeft || 1) - 1,
-            filledCount: (data.filledCount || 0) + 1,
-            statusMessage: `${state.playerName} locked cell (${r + 1}, ${c + 1})! 🔒`
-          };
-          state.powerupMode = null;
-          if (state.isSolo) {
-            data.grid[key] = "#";
-            me.blocksLeft = Math.max(0, (me.blocksLeft || 1) - 1);
-            data.filledCount = (data.filledCount || 0) + 1;
-            data.statusMessage = updates.statusMessage;
-            renderGame();
-          } else {
-            await update(state.roomRef, updates);
-          }
-          return;
-        }
-
-        // Swap power-up
-        if (state.powerupMode === "swap") {
-          if (!val) return;
-          state.selectedCell = { r, c, isSwap: true };
-          els.letterBarLabel.innerHTML = `Swap <strong id="selected-cell-label">(${r + 1},${c + 1})</strong>:`;
-          els.letterInput.value = "";
-          els.letterBar.classList.remove("hidden");
-          els.letterInput.focus();
-          renderGame();
-          return;
-        }
-
-        if (val) return;
-        state.selectedCell = { r, c, isSwap: false };
-        els.letterBarLabel.innerHTML = `Cell <strong id="selected-cell-label">(${r + 1},${c + 1})</strong>:`;
-        els.letterInput.value = "";
-        els.letterBar.classList.remove("hidden");
-        els.letterInput.focus();
-        renderGame();
-      });
-
-      els.board.appendChild(cell);
+  if (els.themeBadge) {
+    if (data.theme) {
+      els.themeBadge.textContent = `Theme: ${data.theme} (2× bonus if matching)`;
+      els.themeBadge.classList.remove("hidden");
+    } else {
+      els.themeBadge.classList.add("hidden");
     }
   }
 
-  // Word History
-  const hist = data.history || [];
-  if (hist.length === 0) {
-    els.wordHistory.innerHTML = `<div class="muted">No words formed yet.</div>`;
-  } else {
-    els.wordHistory.innerHTML = "";
-    [...hist].reverse().forEach((item) => {
-      const pill = document.createElement("button");
-      pill.className = "word-pill";
-      pill.textContent = `${item.word} +${item.pts} (${item.by})`;
-      pill.addEventListener("click", async () => {
-        els.defWord.textContent = item.word;
-        els.defBody.textContent = "Loading definition...";
-        els.defModal.classList.remove("hidden");
-        const def = await fetchWordDef(item.word);
-        els.defBody.textContent = def || "Definition unavailable right now.";
-      });
-      els.wordHistory.appendChild(pill);
+  if (els.turnBanner) {
+    if (data.gameOver) {
+      els.turnBanner.textContent = "Game Over!";
+      els.turnBanner.classList.remove("waiting");
+    } else if (isSpeed) {
+      els.turnBanner.textContent = "Speed Round! Play anywhere!";
+      els.turnBanner.classList.remove("waiting");
+    } else if (isMyTurn) {
+      els.turnBanner.textContent = state.powerupMode === "block"
+        ? "Tap an empty tile to LOCK 🔒"
+        : state.powerupMode === "swap"
+        ? "Tap a filled letter to SWAP 🔄"
+        : "Your Turn! Pick an empty tile.";
+      els.turnBanner.classList.remove("waiting");
+    } else {
+      els.turnBanner.textContent = `${currentPlayerName}'s turn...`;
+      els.turnBanner.classList.add("waiting");
+    }
+  }
+
+  if (els.blockCount) els.blockCount.textContent = me.blocksLeft ?? 0;
+  if (els.swapCount) els.swapCount.textContent = me.swapsLeft ?? 0;
+  if (els.blockBtn) {
+    els.blockBtn.disabled = !isMyTurn || (me.blocksLeft ?? 0) <= 0;
+    els.blockBtn.classList.toggle("active", state.powerupMode === "block");
+  }
+  if (els.swapBtn) {
+    els.swapBtn.disabled = !isMyTurn || (me.swapsLeft ?? 0) <= 0;
+    els.swapBtn.classList.toggle("active", state.powerupMode === "swap");
+  }
+  if (els.suggestBtn) {
+    els.suggestBtn.disabled = state.isSolo || Boolean(data.pendingSuggestion);
+  }
+
+  const sug = data.pendingSuggestion;
+  if (els.suggestionPanel && els.suggestionText) {
+    if (sug && !state.isSolo) {
+      const totalAward = (sug.basePts || 2) + (sug.bonusPts || SUGGEST_BONUS_POINTS);
+      const isOwn = sug.byUid === state.playerId;
+      els.suggestionText.textContent = isOwn
+        ? `Waiting for another player to approve "${sug.word}" (+${totalAward} pts)...`
+        : `${sug.byName} suggests "${sug.word}" → +${sug.basePts} pts + ${sug.bonusPts} bonus`;
+      if (els.approveSuggestionBtn) els.approveSuggestionBtn.classList.toggle("hidden", isOwn);
+      if (els.rejectSuggestionBtn) els.rejectSuggestionBtn.classList.toggle("hidden", isOwn);
+      els.suggestionPanel.classList.remove("hidden");
+    } else {
+      els.suggestionPanel.classList.add("hidden");
+    }
+  }
+
+  if (els.scoreboard) {
+    els.scoreboard.innerHTML = "";
+    turnOrder.forEach((pid) => {
+      const p = data.players?.[pid];
+      if (!p) return;
+      const chip = document.createElement("div");
+      chip.className = "player-chip";
+      if (!isSpeed && pid === currentPlayerId && !data.gameOver) chip.classList.add("active-turn");
+      const streakTxt = p.streak >= 2 ? ` 🔥${p.streak}` : "";
+      chip.innerHTML = `<span>${p.name}${pid === state.playerId ? " (You)" : ""}${streakTxt}</span><span class="score">${p.score} pts</span>`;
+      els.scoreboard.appendChild(chip);
     });
+  }
+
+  if (els.statusBar) els.statusBar.textContent = data.statusMessage || "";
+
+  if (els.board) {
+    els.board.style.gridTemplateColumns = `repeat(${data.cols}, minmax(28px, 1fr))`;
+    els.board.innerHTML = "";
+
+    for (let r = 0; r < data.rows; r++) {
+      for (let c = 0; c < data.cols; c++) {
+        const key = `${r}_${c}`;
+        const val = data.grid?.[key] || "";
+        const bonus = data.bonusMap?.[key] || "";
+        const cell = document.createElement("div");
+        cell.className = "cell";
+
+        if (val === "#") {
+          cell.classList.add("blocked");
+          cell.textContent = "🔒";
+        } else if (val) {
+          cell.textContent = val;
+          cell.classList.add("filled");
+          if (state.powerupMode === "swap" && isMyTurn) cell.classList.add("swappable");
+          if (data.lastMove && data.lastMove.r === r && data.lastMove.c === c) cell.classList.add("last-move");
+        } else {
+          if (bonus === "2W") {
+            cell.classList.add("bonus-2w");
+            cell.innerHTML = `<span class="bonus-tag">2×W</span>`;
+          } else if (bonus === "3L") {
+            cell.classList.add("bonus-3l");
+            cell.innerHTML = `<span class="bonus-tag">3×L</span>`;
+          } else if (bonus === "MYS") {
+            cell.classList.add("bonus-mys");
+            cell.innerHTML = `<span class="bonus-tag">?</span>`;
+          }
+          if (state.selectedCell && state.selectedCell.r === r && state.selectedCell.c === c) {
+            cell.classList.add("selected");
+          }
+        }
+
+        cell.addEventListener("click", async () => {
+          if (!isMyTurn || state.isSubmitting || val === "#") return;
+
+          if (state.powerupMode === "block") {
+            if (val) return;
+            sfx.drop();
+            const updates = {
+              [`grid/${key}`]: "#",
+              [`players/${state.playerId}/blocksLeft`]: (me.blocksLeft || 1) - 1,
+              filledCount: (data.filledCount || 0) + 1,
+              statusMessage: `${state.playerName} locked cell (${r + 1}, ${c + 1})! 🔒`
+            };
+            state.powerupMode = null;
+            if (state.isSolo) {
+              data.grid[key] = "#";
+              me.blocksLeft = Math.max(0, (me.blocksLeft || 1) - 1);
+              data.filledCount = (data.filledCount || 0) + 1;
+              data.statusMessage = updates.statusMessage;
+              renderGame();
+            } else {
+              await update(state.roomRef, updates);
+            }
+            return;
+          }
+
+          if (state.powerupMode === "swap") {
+            if (!val) return;
+            state.selectedCell = { r, c, isSwap: true };
+            if (els.letterBarLabel) els.letterBarLabel.innerHTML = `Swap <strong>(${r + 1},${c + 1})</strong>:`;
+            if (els.letterInput) els.letterInput.value = "";
+            els.letterBar?.classList.remove("hidden");
+            els.letterInput?.focus();
+            renderGame();
+            return;
+          }
+
+          if (val) return;
+          state.selectedCell = { r, c, isSwap: false };
+          if (els.letterBarLabel) els.letterBarLabel.innerHTML = `Cell <strong>(${r + 1},${c + 1})</strong>:`;
+          if (els.letterInput) els.letterInput.value = "";
+          els.letterBar?.classList.remove("hidden");
+          els.letterInput?.focus();
+          renderGame();
+        });
+
+        els.board.appendChild(cell);
+      }
+    }
+  }
+
+  if (els.wordHistory) {
+    const hist = data.history || [];
+    if (hist.length === 0) {
+      els.wordHistory.innerHTML = `<div class="muted">No words formed yet.</div>`;
+    } else {
+      els.wordHistory.innerHTML = "";
+      [...hist].reverse().forEach((item) => {
+        const pill = document.createElement("button");
+        pill.className = "word-pill";
+        pill.textContent = `${item.word} +${item.pts} (${item.by})`;
+        pill.addEventListener("click", async () => {
+          if (!els.defModal || !els.defWord || !els.defBody) return;
+          els.defWord.textContent = item.word;
+          els.defBody.textContent = "Loading definition...";
+          els.defModal.classList.remove("hidden");
+          const checked = await checkWord(item.word);
+          els.defBody.textContent = checked.valid ? checked.def : "Definition unavailable right now.";
+        });
+        els.wordHistory.appendChild(pill);
+      });
+    }
   }
 
   if (!isMyTurn) {
     state.selectedCell = null;
-    els.letterBar.classList.add("hidden");
+    els.letterBar?.classList.add("hidden");
   }
 
-  // Game Over & Awards
-  if (data.gameOver) {
+  if (data.gameOver && els.gameOverPanel) {
     const list = turnOrder.map((pid) => ({ pid, ...data.players[pid] })).filter((p) => p.name);
     list.sort((a, b) => b.score - a.score);
     const winner = list[0];
-    els.winnerText.textContent = winner ? `Winner: ${winner.name} (${winner.score} pts)!` : "Game Over!";
+    if (els.winnerText) {
+      els.winnerText.textContent = winner ? `Winner: ${winner.name} (${winner.score} pts)!` : "Game Over!";
+    }
 
-    // Save local stats once
     const s = loadStats();
     const myData = data.players?.[state.playerId];
     if (myData && myData.score > s.best) s.best = myData.score;
@@ -801,56 +1028,57 @@ function renderGame() {
     }
     saveStats(s);
 
-    // Fun end-of-game titles
-    const longest = [...list].sort((a, b) => (b.longestWord?.length || 0) - (a.longestWord?.length || 0))[0];
-    const comboKing = [...list].sort((a, b) => (b.combos || 0) - (a.combos || 0))[0];
-    const dumper = [...list].sort((a, b) => (b.misses || 0) - (a.misses || 0))[0];
+    if (els.awardsList) {
+      const longest = [...list].sort((a, b) => (b.longestWord?.length || 0) - (a.longestWord?.length || 0))[0];
+      const comboKing = [...list].sort((a, b) => (b.combos || 0) - (a.combos || 0))[0];
+      const dumper = [...list].sort((a, b) => (b.misses || 0) - (a.misses || 0))[0];
 
-    els.awardsList.innerHTML = "";
-    if (longest?.longestWord) els.awardsList.innerHTML += `<div>🧠 <strong>Dictionary Brain:</strong> ${longest.name} (${longest.longestWord})</div>`;
-    if (comboKing?.combos > 0) els.awardsList.innerHTML += `<div>⚡ <strong>Combo King:</strong> ${comboKing.name} (${comboKing.combos} combos)</div>`;
-    if (dumper?.misses > 0) els.awardsList.innerHTML += `<div>🎲 <strong>Letter Dumper:</strong> ${dumper.name} (${dumper.misses} misses)</div>`;
+      els.awardsList.innerHTML = "";
+      if (longest?.longestWord) els.awardsList.innerHTML += `<div>🧠 <strong>Dictionary Brain:</strong> ${longest.name} (${longest.longestWord})</div>`;
+      if (comboKing?.combos > 0) els.awardsList.innerHTML += `<div>⚡ <strong>Combo King:</strong> ${comboKing.name} (${comboKing.combos} combos)</div>`;
+      if (dumper?.misses > 0) els.awardsList.innerHTML += `<div>🎲 <strong>Letter Dumper:</strong> ${dumper.name} (${dumper.misses} misses)</div>`;
+    }
 
     els.gameOverPanel.classList.remove("hidden");
   } else {
     state.statsCounted = false;
-    els.gameOverPanel.classList.add("hidden");
+    els.gameOverPanel?.classList.add("hidden");
   }
 
   updateTimerLoop();
 }
 
-els.closeDefBtn.addEventListener("click", () => els.defModal.classList.add("hidden"));
-els.defModal.addEventListener("click", (e) => {
+els.closeDefBtn?.addEventListener("click", () => els.defModal?.classList.add("hidden"));
+els.defModal?.addEventListener("click", (e) => {
   if (e.target === els.defModal) els.defModal.classList.add("hidden");
 });
 
 // ==========================================
-// 11. SUBMITTING A LETTER
+// 12. SUBMITTING A LETTER (LONGEST WORD ONLY)
 // ==========================================
-els.cancelLetterBtn.addEventListener("click", () => {
+els.cancelLetterBtn?.addEventListener("click", () => {
   state.selectedCell = null;
   state.powerupMode = null;
-  els.letterBar.classList.add("hidden");
+  els.letterBar?.classList.add("hidden");
   renderGame();
 });
 
-els.letterInput.addEventListener("keyup", (e) => {
-  if (e.key === "Enter") els.confirmLetterBtn.click();
+els.letterInput?.addEventListener("keyup", (e) => {
+  if (e.key === "Enter") els.confirmLetterBtn?.click();
 });
 
-els.confirmLetterBtn.addEventListener("click", async () => {
+els.confirmLetterBtn?.addEventListener("click", async () => {
   if (!state.selectedCell || !state.roomData || state.isSubmitting) return;
 
-  const letter = els.letterInput.value.trim().toUpperCase();
+  const letter = els.letterInput?.value.trim().toUpperCase() || "";
   if (!/^[A-Z]$/.test(letter)) {
-    els.statusBar.textContent = "Please enter a single letter (A–Z).";
+    if (els.statusBar) els.statusBar.textContent = "Please enter a single letter (A–Z).";
     return;
   }
 
   state.isSubmitting = true;
   sfx.drop();
-  els.statusBar.textContent = "Checking words...";
+  if (els.statusBar) els.statusBar.textContent = "Checking words...";
 
   const { r, c, isSwap } = state.selectedCell;
   const key = `${r}_${c}`;
@@ -862,50 +1090,59 @@ els.confirmLetterBtn.addEventListener("click", async () => {
   const validWords = [];
 
   for (const word of candidates) {
-    const def = await fetchWordDef(word);
-    if (def) validWords.push(word);
+    const check = await checkWord(word);
+    if (check.valid) validWords.push(word);
   }
 
+  const bestWord = validWords.length > 0
+    ? [...validWords].sort((a, b) => {
+        if (b.length !== a.length) return b.length - a.length;
+        return scoreForWordLength(b.length) - scoreForWordLength(a.length);
+      })[0]
+    : "";
+
+  state.lastMissedMove = bestWord
+    ? null
+    : { r, c, key, letter, candidates };
+
   let pointsEarned = 0;
+  let basePts = 0;
   let bonusNote = "";
-  let isCombo = validWords.length >= 2;
   const bonusType = data.bonusMap?.[key] || "";
+  const themeClean = (data.theme || "").trim().toUpperCase();
 
-  if (validWords.length > 0) {
-    pointsEarned = validWords.reduce((sum, w) => sum + scoreForWordLength(w.length), 0);
+  if (bestWord) {
+    basePts = scoreForWordLength(bestWord.length);
+    pointsEarned = basePts;
 
-    // Bonus tile
+    if (themeClean && (bestWord.includes(themeClean) || themeClean.includes(bestWord))) {
+      pointsEarned *= 2;
+      bonusNote += " [Theme 2×!]";
+    }
+
     if (bonusType === "2W") {
       pointsEarned *= 2;
-      bonusNote = " [2×W!]";
+      bonusNote += " [2×W!]";
     } else if (bonusType === "3L") {
       pointsEarned += 2;
-      bonusNote = " [3×L +2!]";
+      bonusNote += " [3×L +2!]";
     } else if (bonusType === "MYS") {
       if (Math.random() > 0.35) {
         pointsEarned *= 2;
-        bonusNote = " [Mystery: 2×!]";
+        bonusNote += " [Mystery: 2×!]";
       } else {
         pointsEarned += 3;
-        bonusNote = " [Mystery: +3!]";
+        bonusNote += " [Mystery: +3!]";
       }
     }
 
-    // Streak & Combo
     const newStreak = (me.streak || 0) + 1;
     if (newStreak >= 2) {
       pointsEarned += 2;
-      bonusNote += ` [Streak +2!]`;
+      bonusNote += " [Streak +2!]";
     }
-    if (isCombo) {
-      pointsEarned += 4;
-      bonusNote += ` [COMBO +4!]`;
-      sfx.combo();
-    } else {
-      sfx.winWord();
-    }
+    sfx.winWord();
   } else {
-    // +1 build-up point if adjacent to another tile
     if (hasAdjacentLetter(data.grid || {}, data.rows, data.cols, r, c)) {
       pointsEarned = 1;
       bonusNote = " (build-up +1)";
@@ -914,31 +1151,29 @@ els.confirmLetterBtn.addEventListener("click", async () => {
     }
   }
 
-  const longestWord = validWords.reduce(
-    (best, w) => (w.length > best.length ? w : best),
-    me.longestWord || ""
-  );
+  const longestWord = bestWord && bestWord.length > (me.longestWord || "").length
+    ? bestWord
+    : (me.longestWord || "");
   const newFilledCount = isSwap ? (data.filledCount || 0) : (data.filledCount || 0) + 1;
   const isGameOver = newFilledCount >= data.rows * data.cols;
   const nextTurnIndex = data.mode === "speed"
     ? data.currentTurnIndex
     : (data.currentTurnIndex + 1) % data.turnOrder.length;
 
-  const moveMsg = validWords.length > 0
-    ? `${state.playerName} played '${letter}' → ${validWords.join(", ")} (+${pointsEarned} pts)${bonusNote}`
-    : `${state.playerName} played '${letter}' — no word${bonusNote}`;
+  const moveMsg = bestWord
+    ? `${state.playerName} played '${letter}' → ${bestWord} (+${pointsEarned} pts)${bonusNote}`
+    : `${state.playerName} played '${letter}' — no valid word${bonusNote}`;
 
-  const newHistory = [
-    ...(data.history || []),
-    ...validWords.map((w) => ({ word: w, pts: scoreForWordLength(w.length), by: state.playerName }))
-  ];
+  const newHistory = bestWord
+    ? [...(data.history || []), { word: bestWord, pts: basePts, by: state.playerName }]
+    : (data.history || []);
 
   const updatedPlayer = {
     ...me,
     score: (me.score || 0) + pointsEarned,
-    streak: validWords.length > 0 ? (me.streak || 0) + 1 : 0,
-    misses: validWords.length === 0 ? (me.misses || 0) + 1 : (me.misses || 0),
-    combos: isCombo ? (me.combos || 0) + 1 : (me.combos || 0),
+    streak: bestWord ? (me.streak || 0) + 1 : 0,
+    misses: bestWord ? (me.misses || 0) : (me.misses || 0) + 1,
+    combos: me.combos || 0,
     longestWord,
     swapsLeft: isSwap ? Math.max(0, (me.swapsLeft || 1) - 1) : (me.swapsLeft ?? 1)
   };
@@ -970,12 +1205,12 @@ els.confirmLetterBtn.addEventListener("click", async () => {
     state.isSubmitting = false;
     state.selectedCell = null;
     state.powerupMode = null;
-    els.letterBar.classList.add("hidden");
+    els.letterBar?.classList.add("hidden");
   }
 });
 
 // Restart game
-els.restartBtn.addEventListener("click", async () => {
+els.restartBtn?.addEventListener("click", async () => {
   if (!state.roomData) return;
   const rows = state.roomData.rows;
   const cols = state.roomData.cols;
@@ -984,6 +1219,7 @@ els.restartBtn.addEventListener("click", async () => {
     state.roomData.filledCount = 0;
     state.roomData.lastMove = null;
     state.roomData.history = [];
+    state.roomData.pendingSuggestion = null;
     state.roomData.gameOver = false;
     state.roomData.players[state.playerId] = {
       ...state.roomData.players[state.playerId],
@@ -1000,6 +1236,7 @@ els.restartBtn.addEventListener("click", async () => {
     filledCount: 0,
     lastMove: null,
     history: [],
+    pendingSuggestion: null,
     currentTurnIndex: 0,
     turnStartedAt: Date.now(),
     roundEndsAt: state.roomData.mode === "speed" ? Date.now() + 120000 : null,
